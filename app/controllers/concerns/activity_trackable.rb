@@ -10,7 +10,7 @@ module ActivityTrackable
     "dealer_orders" => "dealer order", "dealer_payouts" => "payout", "dealer_products" => "dealer product",
     "dealer_sessions" => "dealer session", "dealers" => "dealer", "deletion_requests" => "deletion request",
     "delivery_confirmations" => "delivery confirmation", "flash_sales" => "flash sale", "hero_slides" => "hero slide",
-    "notifications" => "notification", "orders" => "order", "payments" => "payment", "products" => "product",
+    "notifications" => "notification", "push_broadcasts" => "push announcement", "orders" => "order", "payments" => "payment", "products" => "product",
     "push_subscriptions" => "push subscription", "reports" => "report", "return_requests" => "return request",
     "reviews" => "review", "roles" => "role", "support_tickets" => "support ticket", "wholesaler_posts" => "wholesaler post"
   }.freeze
@@ -158,7 +158,7 @@ module ActivityTrackable
     when /order|payment|payout|settlement|refund|ledger/ then "orders"
     when /offer/ then "offers"
     when /wholesaler/ then "wholesale"
-    when /hero_slide|flash_sale|coupon/ then "marketing"
+    when /hero_slide|flash_sale|coupon|push_broadcast/ then "marketing"
     when /admin|role|approv/ then "admin_action"
     when /account|dealer|address|kyc/ then "profile"
     when /ticket|support|contact/ then "support"

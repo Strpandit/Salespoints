@@ -34,6 +34,12 @@ Rails.application.routes.draw do
         collection { get :item_options }
       end
 
+      # Push announcements to all mobile users (Super Admin only)
+      resources :push_broadcasts, except: [:new, :edit] do
+        member { patch :cancel }
+        collection { get :preview }
+      end
+
       # Activity Logs (Super Admin only)
       resources :activity_logs, only: [:index, :show] do
         collection do

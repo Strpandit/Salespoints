@@ -60,6 +60,57 @@ class PushNotificationService
     retryable
   end
 
+  BROADCAST_THREADS = 8
+  BROADCAST_STUB = Struct.new(:id)
+
+  # Sends one announcement to many device tokens without a Notification row (admin push broadcasts).
+  # Returns { success:, failure:, stale: } and removes tokens FCM reports as dead.
+  def deliver_broadcast(tokens, title:, body:, image_url: nil, broadcast_id: nil)
+    tokens = Array(tokens).uniq
+    result = { success: 0, failure: 0, stale: 0 }
+    return result if tokens.empty?
+
+    expo_tokens, fcm_tokens = tokens.partition { |t| expo_token?(t) }
+    creds = firebase_credentials
+    stub = BROADCAST_STUB.new("broadcast-#{broadcast_id}")
+    data = {
+      "notification_type" => "announcement",
+      "screen" => "Notifications",
+      "broadcast_id" => broadcast_id.to_s
+    }
+    title = title.to_s.truncate(120)
+    body = body.to_s.truncate(240)
+    stale = []
+
+    if fcm_tokens.any?
+      if creds.blank?
+        Rails.logger.error("[PushNotificationService] No Firebase credentials configured; broadcast=#{broadcast_id} FCM tokens skipped")
+        result[:failure] += fcm_tokens.size
+      else
+        outcomes = broadcast_fcm_pass(fcm_tokens, creds, stub, title, body, image_url, data)
+        retry_tokens = outcomes.select { |_, r| r == :retry }.keys
+        if retry_tokens.any?
+          Rails.cache.delete(oauth_cache_key(creds)) rescue nil
+          sleep(2) unless Rails.env.test?
+          outcomes.merge!(broadcast_fcm_pass(retry_tokens, creds, stub, title, body, image_url, data))
+        end
+        outcomes.each_value { |r| r == :ok ? result[:success] += 1 : result[:failure] += 1 }
+        stale.concat(outcomes.select { |_, r| r == :stale }.keys)
+      end
+    end
+
+    expo_tokens.each_slice(100) do |slice|
+      ok = send_expo_broadcast(slice, title, body, data)
+      ok ? result[:success] += slice.size : result[:failure] += slice.size
+    end
+
+    if stale.any?
+      PushSubscription.where(token: stale).delete_all
+      result[:stale] = stale.size
+    end
+    result
+  end
+
   def self.cancel_ring(order, except_dealer_id: nil)
     new.cancel_ring(order, except_dealer_id: except_dealer_id)
   rescue StandardError => e
@@ -106,6 +157,71 @@ class PushNotificationService
   end
 
   private
+
+  def broadcast_fcm_pass(tokens, creds, stub, title, body, image_url, data)
+    access_token = fetch_oauth_access_token(creds)
+    return tokens.index_with { :retry } if access_token.blank?
+
+    queue = Queue.new
+    tokens.each { |t| queue << t }
+    outcomes = {}
+    lock = Mutex.new
+    workers = Array.new([BROADCAST_THREADS, tokens.size].min) do
+      Thread.new do
+        while (token = (queue.pop(true) rescue nil))
+          outcome = send_broadcast_fcm(token, creds, access_token, stub, title, body, image_url, data)
+          lock.synchronize { outcomes[token] = outcome }
+        end
+      end
+    end
+    workers.each(&:join)
+    outcomes
+  end
+
+  def send_broadcast_fcm(token, creds, access_token, stub, title, body, image_url, data)
+    notification = { title: title, body: body }
+    notification[:image] = image_url if image_url.present?
+    message = {
+      message: {
+        token: token,
+        notification: notification,
+        data: data,
+        android: { priority: "high", notification: { channel_id: "updates_default", sound: "default" } },
+        apns: { payload: { aps: { sound: "default", badge: 1 } } }
+      }
+    }
+    response = HTTParty.post(
+      "https://fcm.googleapis.com/v1/projects/#{creds['project_id']}/messages:send",
+      headers: { "Authorization" => "Bearer #{access_token}", "Content-Type" => "application/json; UTF-8" },
+      body: message.to_json,
+      timeout: 10
+    )
+    return :retry if response.code == 401
+
+    classify_fcm_response(response, stub, token)
+  rescue *TRANSIENT_ERRORS => e
+    Rails.logger.warn("[PushNotificationService] broadcast network error: #{e.class} #{e.message}")
+    :retry
+  rescue StandardError => e
+    Rails.logger.warn("[PushNotificationService] broadcast deliver failed: #{e.message}")
+    :failed
+  end
+
+  def send_expo_broadcast(tokens, title, body, data)
+    messages = tokens.map do |t|
+      { to: t, sound: "default", priority: "high", channelId: "updates_default", title: title, body: body, data: data }
+    end
+    response = HTTParty.post(
+      EXPO_PUSH_URL,
+      headers: { "Accept" => "application/json", "Content-Type" => "application/json" },
+      body: messages.to_json,
+      timeout: 15
+    )
+    response.code.between?(200, 299)
+  rescue StandardError => e
+    Rails.logger.warn("[PushNotificationService] Expo broadcast failed: #{e.message}")
+    false
+  end
 
   def ring_request_open?(notification)
     return true unless ORDER_RING_KINDS.include?(notification.notification_type.to_s)

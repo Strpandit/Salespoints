@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.0].define(version: 2026_11_07_000001) do
+ActiveRecord::Schema[8.0].define(version: 2026_12_04_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -166,8 +166,10 @@ ActiveRecord::Schema[8.0].define(version: 2026_11_07_000001) do
     t.string "signup_token"
     t.datetime "signup_token_sent_at"
     t.integer "token_version", default: 0, null: false
+    t.bigint "created_by_id"
     t.index ["approval_status"], name: "index_admin_users_on_approval_status"
     t.index ["approved_by_id"], name: "index_admin_users_on_approved_by_id"
+    t.index ["created_by_id"], name: "index_admin_users_on_created_by_id"
     t.index ["deleted_by_id"], name: "index_admin_users_on_deleted_by_id"
     t.index ["email"], name: "index_admin_users_on_email", unique: true, where: "(deleted_at IS NULL)"
     t.index ["is_super_admin"], name: "index_admin_users_on_is_super_admin"
@@ -993,6 +995,28 @@ ActiveRecord::Schema[8.0].define(version: 2026_11_07_000001) do
     t.index ["slug"], name: "index_products_on_slug", unique: true, where: "(deleted_at IS NULL)"
   end
 
+  create_table "push_broadcasts", force: :cascade do |t|
+    t.string "title", null: false
+    t.text "body", null: false
+    t.string "image_url"
+    t.string "audience", default: "all", null: false
+    t.string "platform", default: "all", null: false
+    t.boolean "save_to_inbox", default: true, null: false
+    t.string "status", default: "scheduled", null: false
+    t.datetime "scheduled_at", null: false
+    t.datetime "started_at"
+    t.datetime "completed_at"
+    t.integer "total_recipients", default: 0, null: false
+    t.integer "success_count", default: 0, null: false
+    t.integer "failure_count", default: 0, null: false
+    t.text "error_message"
+    t.bigint "created_by_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["created_by_id"], name: "index_push_broadcasts_on_created_by_id"
+    t.index ["status", "scheduled_at"], name: "index_push_broadcasts_on_status_and_scheduled_at"
+  end
+
   create_table "push_subscriptions", force: :cascade do |t|
     t.string "subscriber_type", null: false
     t.bigint "subscriber_id", null: false
@@ -1374,6 +1398,7 @@ ActiveRecord::Schema[8.0].define(version: 2026_11_07_000001) do
   add_foreign_key "product_variants", "products"
   add_foreign_key "products", "brands"
   add_foreign_key "products", "categories"
+  add_foreign_key "push_broadcasts", "admin_users", column: "created_by_id"
   add_foreign_key "reviews", "accounts"
   add_foreign_key "reviews", "dealer_products"
   add_foreign_key "reviews", "products"

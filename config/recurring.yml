@@ -53,3 +53,7 @@ production:
     queue: default
     schedule: every hour
 
+  send_due_push_broadcasts:
+    class: SendDuePushBroadcastsJob
+    queue: broadcast
+    schedule: every minute
