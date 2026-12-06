@@ -67,10 +67,17 @@ module Api
 
       if params[:search].present?
         q = "%#{params[:search].strip}%"
-        posts = posts.joins(:dealer).where(
-          "wholesaler_posts.title ILIKE :q OR wholesaler_posts.body ILIKE :q OR dealers.dealer_code ILIKE :q OR dealers.first_name ILIKE :q OR dealers.last_name ILIKE :q",
-          q: q
-        )
+        if current_admin.present?
+          posts = posts.joins(:dealer).where(
+            "wholesaler_posts.title ILIKE :q OR wholesaler_posts.body ILIKE :q OR dealers.dealer_code ILIKE :q OR dealers.first_name ILIKE :q OR dealers.last_name ILIKE :q",
+            q: q
+          )
+        else
+          posts = posts.where(
+            "wholesaler_posts.title ILIKE :q OR wholesaler_posts.body ILIKE :q OR wholesaler_posts.modal_no ILIKE :q",
+            q: q
+          )
+        end
       end
 
       if params[:pincode].present?
@@ -542,8 +549,13 @@ module Api
       current_dealer.wholesaler_post_ratings.find_by(wholesaler_post_id: post.id)&.rating
     end
 
+    PLATFORM_SELLER_NAME = "Salespoints India".freeze
+
     def post_payload(post, current_user_rating = nil)
       dealer = post.dealer
+      is_admin = current_admin.present?
+      is_owner = current_dealer.present? && post.dealer_id == current_dealer.id
+
       {
         id: post.id,
         slug: post.slug,
@@ -568,22 +580,33 @@ module Api
         reviewed_at: post.reviewed_at,
         visible_until: post.visible_until,
         is_expired: post.is_expired?,
-        is_owner: current_dealer.present? && post.dealer_id == current_dealer.id,
+        is_owner: is_owner,
         can_reupload: post.can_reupload?,
-        dealer_id: post.dealer_id,
+        dealer_id: (is_admin || is_owner) ? post.dealer_id : nil,
         dealer_product_id: post.dealer_product_id,
-        dealer_name: dealer_display_name(dealer),
-        dealer: dealer && {
-          id: dealer.id,
-          dealer_code: dealer.dealer_code,
-          full_name: dealer.full_name,
-          # Seller contact e-mail is only for the seller and staff, not for the rest of the marketplace.
-          email: (current_admin.present? || current_dealer&.id == dealer.id) ? dealer.email : nil,
-          business_name: dealer.dealer_profile&.business_name,
-          store_image: dealer.dealer_profile&.store_image&.attached? ? 
-            dealer.dealer_profile.store_image.map { |file| attachment_payload(file) } :
-            []
-        },
+        dealer_name: is_admin ? dealer_display_name(dealer) : PLATFORM_SELLER_NAME,
+        dealer: dealer && (if is_admin
+          {
+            id: dealer.id,
+            dealer_code: dealer.dealer_code,
+            full_name: dealer.full_name,
+            email: dealer.email,
+            business_name: dealer.dealer_profile&.business_name,
+            store_image: dealer.dealer_profile&.store_image&.attached? ?
+              dealer.dealer_profile.store_image.map { |file| attachment_payload(file) } :
+              []
+          }
+        else
+          # Restrict dealer identity and dealer_code on non-admin bulk deal responses.
+          {
+            id: is_owner ? dealer.id : nil,
+            dealer_code: PLATFORM_SELLER_NAME,
+            full_name: nil,
+            email: is_owner ? dealer.email : nil,
+            business_name: nil,
+            store_image: []
+          }
+        end),
         distance_km: post.respond_to?(:distance_km) ? post.distance_km : nil,
         media: post.display_media_attachments.map { |file| attachment_payload(file) }.compact,
         created_at: post.created_at,

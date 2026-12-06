@@ -12,7 +12,7 @@
     ["Post Title", @post.title],
     ["Price", @post.price.present? ? "₹#{@post.price.to_f.round(2)}" : "N/A"],
     ["Stock Quantity", @post.stock_quantity],
-    ["Seller", @post.dealer&.dealer_code || "N/A"]
+    ["Seller", "Salespoints India"]
   ]) %>
 
   <%= mailer_button(url: "#{ENV['FRONTEND_URL'] || 'https://salespoints.in'}/dealer/wholesaler?post_id=#{@post.id}", text: "View on Wholesaler Feed", theme: :info) %>

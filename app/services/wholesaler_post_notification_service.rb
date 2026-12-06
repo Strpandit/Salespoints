@@ -83,7 +83,7 @@ class WholesalerPostNotificationService
             wholesaler_post_id: post.id,
             title: post.title,
             price: post.price.to_f,
-            seller_code: post.dealer&.dealer_code,
+            seller_code: "Salespoints India",
             path: "/dealer/wholesaler?post_id=#{post.id}",
             url: "/dealer/wholesaler?post_id=#{post.id}",
             link: "/dealer/wholesaler?post_id=#{post.id}",
