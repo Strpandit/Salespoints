@@ -30,7 +30,7 @@ class OrderLifecycleService
         attrs[:delivered_at] = delivered_at
         attrs[:return_window_closes_at] = delivered_at + MarketplaceOrderFinancials.return_window_days.days
         attrs[:settlement_due_at] = delivered_at + MarketplaceOrderFinancials.settlement_hold_days.days
-        attrs[:settlement_status] = @order.seller_settlement_amount.to_d.positive? ? "pending" : "refunded"
+        attrs[:settlement_status] = @order.refund_status.to_s == "completed" ? "refunded" : "pending"
       when "cancelled"
         attrs[:cancelled_at] = @order.cancelled_at || now
         if @order.delivered_at.present?
@@ -45,8 +45,6 @@ class OrderLifecycleService
       @order.update!(attrs.compact)
       restock_cancelled_order!(previous_status) if next_status == "cancelled"
     end
-
-    OrderSettlementService.process_if_due!(@order.reload)
 
     if @order.status == "shipped"
       EmailDispatcherService.retail_order_shipped(@order)

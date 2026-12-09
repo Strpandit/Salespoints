@@ -52,6 +52,9 @@ class DealerPayoutSerializer < ApplicationSerializer
         "gross_amount" => breakdown[:gross_amount].to_f,
         "commission_rate" => (breakdown[:commission_rate] * 100).to_f,
         "commission_fee" => breakdown[:commission_fee].to_f,
+        "base_commission_fee" => breakdown[:base_commission_fee].to_f,
+        "commission_gst" => breakdown[:commission_gst].to_f,
+        "is_accessories" => breakdown[:is_accessories],
         "net_payout_amount" => breakdown[:net_payout_amount].to_f,
         "created_at" => object.requestable.created_at&.iso8601,
         "delivered_at" => object.requestable.try(:delivered_at)&.iso8601
@@ -60,7 +63,6 @@ class DealerPayoutSerializer < ApplicationSerializer
 
     raw_orders.map do |ord|
       item = ord.is_a?(Hash) ? ord.dup : {}
-      item.delete("commission_gst")
       unless item.key?("payment_method") && item.key?("created_at")
         actual_order =
           if item["order_type"].to_s.downcase.in?(%w[b2c order retail])

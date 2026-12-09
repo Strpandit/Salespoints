@@ -456,25 +456,40 @@ module Api
 
       b2c_orders = Order.where(created_at: date_range, seller_dealer_id: Dealer.select(:id))
                         .where(status: ready_statuses)
+                        .where("payment_status = 'paid' OR payment_method = 'cod'")
 
       b2b_orders = B2bOrder.where(created_at: date_range)
                            .where(status: ready_statuses)
+                           .where("payment_status = 'paid' OR payment_method = 'cod'")
 
       combined = {}
+      payout_service = DealerPayoutService.new
+
+      init_seller_stats = lambda do
+        {
+          orders: 0, revenue: 0.0, commission: 0.0,
+          b2c_orders: 0, b2c_revenue: 0.0, b2c_commission: 0.0,
+          b2c_online_orders: 0, b2c_online_revenue: 0.0, b2c_online_commission: 0.0,
+          b2c_cod_orders: 0, b2c_cod_revenue: 0.0, b2c_cod_commission: 0.0,
+          b2b_orders: 0, b2b_revenue: 0.0, b2b_commission: 0.0,
+          b2b_online_orders: 0, b2b_online_revenue: 0.0, b2b_online_commission: 0.0,
+          b2b_cod_orders: 0, b2b_cod_revenue: 0.0, b2b_cod_commission: 0.0,
+          wholesaler_orders: 0, wholesaler_revenue: 0.0, wholesaler_commission: 0.0,
+          wholesaler_online_orders: 0, wholesaler_online_revenue: 0.0, wholesaler_online_commission: 0.0,
+          wholesaler_cod_orders: 0, wholesaler_cod_revenue: 0.0, wholesaler_cod_commission: 0.0,
+          online_orders: 0, online_revenue: 0.0, online_commission: 0.0,
+          cod_orders: 0, cod_revenue: 0.0, cod_commission: 0.0
+        }
+      end
 
       b2c_orders.each do |o|
         sid = o.seller_dealer_id
         next if sid.blank?
-        combined[sid] ||= {
-          orders: 0, revenue: 0.0, commission: 0.0,
-          b2c_orders: 0, b2c_revenue: 0.0, b2c_commission: 0.0,
-          b2b_orders: 0, b2b_revenue: 0.0, b2b_commission: 0.0,
-          wholesaler_orders: 0, wholesaler_revenue: 0.0, wholesaler_commission: 0.0,
-          online_orders: 0, online_revenue: 0.0, online_commission: 0.0,
-          cod_orders: 0, cod_revenue: 0.0, cod_commission: 0.0
-        }
+        combined[sid] ||= init_seller_stats.call
         amt = o.total_amount.to_f
-        comm = (amt * 0.025).round(2)
+        fin = payout_service.calculate_order_financials(o) rescue nil
+        fallback_rate = o.dealer_offer_id.present? ? 0.03 : 0.02
+        comm = fin ? fin[:commission_fee].to_f : (amt * fallback_rate).round(2)
 
         combined[sid][:orders] += 1
         combined[sid][:revenue] += amt
@@ -487,14 +502,19 @@ module Api
           combined[sid][:cod_orders] += 1
           combined[sid][:cod_revenue] += amt
           combined[sid][:cod_commission] += comm
+          combined[sid][:b2c_cod_orders] += 1
+          combined[sid][:b2c_cod_revenue] += amt
+          combined[sid][:b2c_cod_commission] += comm
         else
           combined[sid][:online_orders] += 1
           combined[sid][:online_revenue] += amt
           combined[sid][:online_commission] += comm
+          combined[sid][:b2c_online_orders] += 1
+          combined[sid][:b2c_online_revenue] += amt
+          combined[sid][:b2c_online_commission] += comm
         end
       end
 
-      payout_service = DealerPayoutService.new
       b2b_orders.includes(
         b2b_order_items: [
           { product_variant: { product: :category } },
@@ -504,18 +524,12 @@ module Api
       ).each do |o|
         sid = o.seller_dealer_id
         next if sid.blank?
-        combined[sid] ||= {
-          orders: 0, revenue: 0.0, commission: 0.0,
-          b2c_orders: 0, b2c_revenue: 0.0, b2c_commission: 0.0,
-          b2b_orders: 0, b2b_revenue: 0.0, b2b_commission: 0.0,
-          wholesaler_orders: 0, wholesaler_revenue: 0.0, wholesaler_commission: 0.0,
-          online_orders: 0, online_revenue: 0.0, online_commission: 0.0,
-          cod_orders: 0, cod_revenue: 0.0, cod_commission: 0.0
-        }
+        combined[sid] ||= init_seller_stats.call
         amt = o.total_amount.to_f
         fin = payout_service.calculate_order_financials(o) rescue nil
-        comm = fin ? fin[:commission_fee].to_f : (amt * 0.015).round(2)
+        comm = fin ? fin[:commission_fee].to_f : (amt * 0.01).round(2)
         is_wholesaler = (o.respond_to?(:wholesaler_post_id) && o.wholesaler_post_id.present?) || (o.is_direct_buy? && o.source_type == "WholesalerPost")
+        is_cod = o.payment_method.to_s.downcase == "cod"
 
         combined[sid][:orders] += 1
         combined[sid][:revenue] += amt
@@ -525,13 +539,31 @@ module Api
           combined[sid][:wholesaler_orders] += 1
           combined[sid][:wholesaler_revenue] += amt
           combined[sid][:wholesaler_commission] += comm
+          if is_cod
+            combined[sid][:wholesaler_cod_orders] += 1
+            combined[sid][:wholesaler_cod_revenue] += amt
+            combined[sid][:wholesaler_cod_commission] += comm
+          else
+            combined[sid][:wholesaler_online_orders] += 1
+            combined[sid][:wholesaler_online_revenue] += amt
+            combined[sid][:wholesaler_online_commission] += comm
+          end
         else
           combined[sid][:b2b_orders] += 1
           combined[sid][:b2b_revenue] += amt
           combined[sid][:b2b_commission] += comm
+          if is_cod
+            combined[sid][:b2b_cod_orders] += 1
+            combined[sid][:b2b_cod_revenue] += amt
+            combined[sid][:b2b_cod_commission] += comm
+          else
+            combined[sid][:b2b_online_orders] += 1
+            combined[sid][:b2b_online_revenue] += amt
+            combined[sid][:b2b_online_commission] += comm
+          end
         end
 
-        if o.payment_method.to_s.downcase == "cod"
+        if is_cod
           combined[sid][:cod_orders] += 1
           combined[sid][:cod_revenue] += amt
           combined[sid][:cod_commission] += comm
@@ -548,27 +580,45 @@ module Api
         d = dealers[dealer_id]
         next unless d
         {
-          id:                    d.id,
-          name:                  d.dealer_profile&.business_name.presence || [d.first_name, d.last_name].compact.join(" ").presence || d.dealer_code,
-          dealer_code:           d.dealer_code,
-          orders:                stats[:orders],
-          revenue:               stats[:revenue].round(2),
-          commission:            stats[:commission].round(2),
-          b2c_orders:            stats[:b2c_orders],
-          b2c_revenue:           stats[:b2c_revenue].round(2),
-          b2c_commission:        stats[:b2c_commission].round(2),
-          b2b_orders:            stats[:b2b_orders],
-          b2b_revenue:           stats[:b2b_revenue].round(2),
-          b2b_commission:        stats[:b2b_commission].round(2),
-          wholesaler_orders:     stats[:wholesaler_orders],
-          wholesaler_revenue:    stats[:wholesaler_revenue].round(2),
-          wholesaler_commission: stats[:wholesaler_commission].round(2),
-          online_orders:         stats[:online_orders],
-          online_revenue:        stats[:online_revenue].round(2),
-          online_commission:     stats[:online_commission].round(2),
-          cod_orders:            stats[:cod_orders],
-          cod_revenue:           stats[:cod_revenue].round(2),
-          cod_commission:        stats[:cod_commission].round(2)
+          id:                           d.id,
+          name:                         d.dealer_profile&.business_name.presence || [d.first_name, d.last_name].compact.join(" ").presence || d.dealer_code,
+          dealer_code:                  d.dealer_code,
+          orders:                       stats[:orders],
+          revenue:                      stats[:revenue].round(2),
+          commission:                   stats[:commission].round(2),
+          b2c_orders:                   stats[:b2c_orders],
+          b2c_revenue:                  stats[:b2c_revenue].round(2),
+          b2c_commission:               stats[:b2c_commission].round(2),
+          b2c_online_orders:            stats[:b2c_online_orders],
+          b2c_online_revenue:           stats[:b2c_online_revenue].round(2),
+          b2c_online_commission:        stats[:b2c_online_commission].round(2),
+          b2c_cod_orders:               stats[:b2c_cod_orders],
+          b2c_cod_revenue:              stats[:b2c_cod_revenue].round(2),
+          b2c_cod_commission:           stats[:b2c_cod_commission].round(2),
+          b2b_orders:                   stats[:b2b_orders],
+          b2b_revenue:                  stats[:b2b_revenue].round(2),
+          b2b_commission:               stats[:b2b_commission].round(2),
+          b2b_online_orders:            stats[:b2b_online_orders],
+          b2b_online_revenue:           stats[:b2b_online_revenue].round(2),
+          b2b_online_commission:        stats[:b2b_online_commission].round(2),
+          b2b_cod_orders:               stats[:b2b_cod_orders],
+          b2b_cod_revenue:              stats[:b2b_cod_revenue].round(2),
+          b2b_cod_commission:           stats[:b2b_cod_commission].round(2),
+          wholesaler_orders:            stats[:wholesaler_orders],
+          wholesaler_revenue:           stats[:wholesaler_revenue].round(2),
+          wholesaler_commission:        stats[:wholesaler_commission].round(2),
+          wholesaler_online_orders:     stats[:wholesaler_online_orders],
+          wholesaler_online_revenue:    stats[:wholesaler_online_revenue].round(2),
+          wholesaler_online_commission: stats[:wholesaler_online_commission].round(2),
+          wholesaler_cod_orders:        stats[:wholesaler_cod_orders],
+          wholesaler_cod_revenue:       stats[:wholesaler_cod_revenue].round(2),
+          wholesaler_cod_commission:    stats[:wholesaler_cod_commission].round(2),
+          online_orders:                stats[:online_orders],
+          online_revenue:               stats[:online_revenue].round(2),
+          online_commission:            stats[:online_commission].round(2),
+          cod_orders:                   stats[:cod_orders],
+          cod_revenue:                  stats[:cod_revenue].round(2),
+          cod_commission:               stats[:cod_commission].round(2)
         }
       end.compact
     end

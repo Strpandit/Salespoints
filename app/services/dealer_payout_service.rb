@@ -4,9 +4,10 @@ class DealerPayoutService
   PAYOUT_READY_PAYMENT_STATUSES = %w[paid].freeze
 
   COMMISSION_RATES = {
-    b2c: BigDecimal("0.025"),
-    b2b: BigDecimal("0.015"),
-    wholesaler: BigDecimal("0.015")
+    b2c: BigDecimal("0.02"),
+    offer_mart: BigDecimal("0.03"),
+    b2b: BigDecimal("0.01"),
+    wholesaler: BigDecimal("0.01")
   }.freeze
 
   def initialize(dealer: nil)
@@ -17,7 +18,7 @@ class DealerPayoutService
     cleanup_duplicate_cod_deductions!
     process_cod_commission_deductions!
 
-    online_net_earned = calculate_total_net_online_sales
+    online_net_earned, online_commission_total = calculate_online_sales_totals
     cod_gross = calculate_total_gross_cod_sales
     cod_deduction_total = calculate_total_cod_deductions
 
@@ -32,6 +33,7 @@ class DealerPayoutService
 
     postpaid_pending = postpaid_payouts.select { |p| p.status.in?(%w[pending approved processing]) }.sum(&:amount).to_d.round(2)
     postpaid_paid = postpaid_payouts.select { |p| p.status == "paid" }.sum(&:amount).to_d.round(2)
+    cod_commission_owed = [cod_deduction_total - postpaid_paid, 0.to_d].max.round(2)
 
     eligible_rows = eligible_orders
     eligible_online_rows = eligible_rows.select { |r| r[:payment_method].to_s.downcase != "cod" }
@@ -53,9 +55,11 @@ class DealerPayoutService
       prepaid_available_balance: eligible_online_net.to_f,
       prepaid_pending_payout: prepaid_pending.to_f,
       prepaid_paid_balance: prepaid_paid.to_f,
-      prepaid_platform_commission: eligible_online_commission.to_f,
+      prepaid_platform_commission: online_commission_total.to_f,
+      prepaid_eligible_commission: eligible_online_commission.to_f,
       postpaid_total_earnings: cod_gross.to_f,
-      postpaid_commission_owed: cod_deduction_total.to_f,
+      postpaid_commission_owed: cod_commission_owed.to_f,
+      postpaid_total_commission: cod_deduction_total.to_f,
       postpaid_available_balance: eligible_cod_commission.to_f,
       postpaid_pending_payout: postpaid_pending.to_f,
       postpaid_paid_balance: postpaid_paid.to_f,
@@ -95,7 +99,16 @@ class DealerPayoutService
       .order(delivered_at: :desc)
 
     b2b_orders = B2bOrder
-      .includes(:buyer_dealer, :seller_dealer, :return_requests)
+      .includes(
+        :buyer_dealer,
+        :seller_dealer,
+        :return_requests,
+        b2b_order_items: [
+          { product_variant: { product: :category } },
+          { dealer_product: { product: :category } },
+          { wholesaler_post: { product: :category } }
+        ]
+      )
       .where(seller_dealer_id: @dealer.id)
       .where(status: PAYOUT_READY_ORDER_STATUSES)
       .where("payment_status = 'paid' OR payment_method = 'cod'")
@@ -441,9 +454,48 @@ class DealerPayoutService
 
   def calculate_order_financials(order)
     gross = gross_amount_for(order)
-    rate = commission_rate_for(order, gross)
 
-    is_accessories = order.is_a?(B2bOrder) && b2b_accessories_order?(order)
+    if order.is_a?(B2bOrder)
+      items = loaded_b2b_items(order)
+      acc_items, non_acc_items = items.partition { |item| item_is_accessories?(item) }
+
+      if acc_items.any? && non_acc_items.any?
+        items_sum = items.sum { |i| i.total_price.to_d }
+        acc_raw = acc_items.sum { |i| i.total_price.to_d }
+
+        if items_sum.positive?
+          acc_gross = (gross * acc_raw / items_sum).round(2)
+          non_acc_gross = [gross - acc_gross, 0.to_d].max.round(2)
+          acc_rate = accessories_rate_for(acc_gross)
+          non_acc_rate = requestable_flow(order) == "wholesaler" ? COMMISSION_RATES[:wholesaler] : COMMISSION_RATES[:b2b]
+
+          acc_base_fee = (acc_gross * acc_rate).round(2)
+          non_acc_base_fee = (non_acc_gross * non_acc_rate).round(2)
+          base_commission_fee = (acc_base_fee + non_acc_base_fee).round(2)
+          commission_gst = (acc_base_fee * BigDecimal("0.18")).round(2)
+          total_commission = base_commission_fee + commission_gst
+          net_payout = [gross - total_commission, 0.to_d].max.round(2)
+          effective_rate = gross.positive? ? (base_commission_fee / gross).round(4) : acc_rate
+
+          return {
+            gross_amount: gross,
+            commission_rate: effective_rate,
+            commission_fee: total_commission,
+            base_commission_fee: base_commission_fee,
+            commission_gst: commission_gst,
+            net_payout_amount: net_payout,
+            is_accessories: true
+          }
+        end
+      end
+
+      is_accessories = acc_items.any?
+      rate = is_accessories ? accessories_rate_for(gross) : (requestable_flow(order) == "wholesaler" ? COMMISSION_RATES[:wholesaler] : COMMISSION_RATES[:b2b])
+    else
+      is_accessories = false
+      rate = commission_rate_for(order, gross)
+    end
+
     base_commission_fee = (gross * rate).round(2)
     commission_gst = is_accessories ? (base_commission_fee * BigDecimal("0.18")).round(2) : 0.to_d
     total_commission = base_commission_fee + commission_gst
@@ -504,15 +556,6 @@ class DealerPayoutService
       amount -= already
     end
     [amount, 0.to_d].max.round(2)
-  end
-
-  def ensure_requestable_settlement_balance!(payout:, dealer:)
-    payout_amount = payout.amount.to_d
-    settlement_balance = dealer.reload.settlement_balance.to_d
-
-    raise StandardError, "Dealer settlement balance is insufficient" if payout_amount > settlement_balance
-
-    true
   end
 
   # Validates a payout that is about to be disbursed (Cashfree) against the same "live available"
@@ -742,7 +785,7 @@ class DealerPayoutService
     end
   end
 
-  def calculate_total_net_online_sales
+  def calculate_online_sales_totals
     online_orders = Order
       .where(seller_dealer_id: @dealer.id)
       .where(status: PAYOUT_READY_ORDER_STATUSES)
@@ -757,10 +800,29 @@ class DealerPayoutService
       .where.not(payment_method: "cod")
       .where("delivered_at IS NOT NULL")
 
-    total = 0.to_d
-    online_orders.each { |o| total += calculate_order_financials(o)[:net_payout_amount] }
-    b2b_orders.each { |o| total += calculate_order_financials(o)[:net_payout_amount] }
-    total.round(2)
+    net_total = 0.to_d
+    comm_total = 0.to_d
+    online_orders.each do |o|
+      fin = calculate_order_financials(o)
+      net_total += fin[:net_payout_amount]
+      comm_total += fin[:commission_fee]
+    end
+    b2b_orders.includes(
+      b2b_order_items: [
+        { product_variant: { product: :category } },
+        { dealer_product: { product: :category } },
+        { wholesaler_post: { product: :category } }
+      ]
+    ).each do |o|
+      fin = calculate_order_financials(o)
+      net_total += fin[:net_payout_amount]
+      comm_total += fin[:commission_fee]
+    end
+    [net_total.round(2), comm_total.round(2)]
+  end
+
+  def calculate_total_net_online_sales
+    calculate_online_sales_totals.first
   end
 
   def calculate_total_cod_deductions
@@ -822,6 +884,9 @@ class DealerPayoutService
     return { eligible: false, reason: "Order must be delivered or replacement delivered" } unless requestable.status.to_s.in?(PAYOUT_READY_ORDER_STATUSES)
 
     is_cod = requestable.try(:payment_method).to_s.downcase == "cod"
+    if requestable.try(:refund_status).to_s == "completed" || requestable.payment_status.to_s == "refunded"
+      return { eligible: false, reason: "Order has been refunded" }
+    end
     unless is_cod || requestable.payment_status.to_s.in?(PAYOUT_READY_PAYMENT_STATUSES)
       return { eligible: false, reason: "Order payment must be verified as paid" }
     end
@@ -878,7 +943,7 @@ class DealerPayoutService
   def gross_amount_for(requestable)
     case requestable
     when Order
-      requestable.total_amount.to_d.round(2)
+      [requestable.total_amount.to_d - requestable.try(:refund_amount).to_d, 0.to_d].max.round(2)
     when B2bOrder
       requestable.total_amount.to_d.round(2)
     else
@@ -886,22 +951,40 @@ class DealerPayoutService
     end
   end
 
+  def accessories_rate_for(gross)
+    if gross < 500
+      BigDecimal("0.10")
+    elsif gross <= 2000
+      BigDecimal("0.07")
+    elsif gross <= 7000
+      BigDecimal("0.05")
+    else
+      BigDecimal("0.03")
+    end
+  end
+
+  def loaded_b2b_items(requestable)
+    return [] unless requestable.is_a?(B2bOrder)
+
+    if requestable.b2b_order_items.loaded? || requestable.b2b_order_items.target.any?
+      requestable.b2b_order_items.target
+    else
+      requestable.b2b_order_items.includes(
+        product_variant: { product: :category },
+        dealer_product: { product: :category },
+        wholesaler_post: { product: :category }
+      ).to_a
+    end
+  end
+
   def commission_rate_for(requestable, gross_val = nil)
     case requestable
     when Order
-      COMMISSION_RATES[:b2c]
+      requestable.dealer_offer_id.present? ? COMMISSION_RATES[:offer_mart] : COMMISSION_RATES[:b2c]
     when B2bOrder
       if b2b_accessories_order?(requestable)
         gross = gross_val || gross_amount_for(requestable)
-        if gross < 500
-          BigDecimal("0.10")
-        elsif gross <= 2000
-          BigDecimal("0.07")
-        elsif gross <= 7000
-          BigDecimal("0.05")
-        else
-          BigDecimal("0.03")
-        end
+        accessories_rate_for(gross)
       else
         flow = requestable_flow(requestable)
         flow == "wholesaler" ? COMMISSION_RATES[:wholesaler] : COMMISSION_RATES[:b2b]
@@ -912,17 +995,7 @@ class DealerPayoutService
   end
 
   def b2b_accessories_order?(requestable)
-    return false unless requestable.is_a?(B2bOrder)
-
-    if requestable.b2b_order_items.loaded?
-      requestable.b2b_order_items.any? { |item| item_is_accessories?(item) }
-    else
-      requestable.b2b_order_items.includes(
-        product_variant: { product: :category },
-        dealer_product: { product: :category },
-        wholesaler_post: { product: :category }
-      ).any? { |item| item_is_accessories?(item) }
-    end
+    loaded_b2b_items(requestable).any? { |item| item_is_accessories?(item) }
   end
 
   def item_is_accessories?(item)

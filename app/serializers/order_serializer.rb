@@ -43,11 +43,17 @@ class OrderSerializer < ApplicationSerializer
   end
 
   def commission_rate
-    admin_viewer? ? object.commission_rate.to_f : nil
+    return nil unless admin_viewer?
+
+    stored = object.commission_rate.to_f
+    stored.positive? ? stored : (live_financials ? (live_financials[:commission_rate].to_f * 100).round(2) : 0.0)
   end
 
   def commission_amount
-    admin_viewer? ? object.commission_amount.to_f : nil
+    return nil unless admin_viewer?
+
+    stored = object.commission_amount.to_f
+    stored.positive? ? stored : (live_financials ? live_financials[:commission_fee].to_f : 0.0)
   end
 
   def marketplace_fee_amount
@@ -55,8 +61,26 @@ class OrderSerializer < ApplicationSerializer
   end
 
   def seller_settlement_amount
-    admin_viewer? ? object.seller_settlement_amount.to_f : nil
+    return nil unless admin_viewer?
+
+    stored = object.seller_settlement_amount.to_f
+    stored.positive? ? stored : (live_financials ? live_financials[:net_payout_amount].to_f : 0.0)
   end
+
+  private
+
+  def live_financials
+    @live_financials_cache ||= {}
+    key = object.object_id
+    return @live_financials_cache[key] if @live_financials_cache.key?(key)
+
+    @live_financials_cache[key] =
+      if object.seller_dealer_id.present? && !object.cancelled? && object.payment_status != "failed" && object.refund_status != "completed"
+        DealerPayoutService.new.calculate_order_financials(object)
+      end
+  end
+
+  public
 
   def settlement_status
     admin_viewer? ? object.settlement_status : nil

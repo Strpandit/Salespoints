@@ -150,22 +150,24 @@ class DeliveryOrderPdf
     pdf.text section_title, style: :bold, size: 9.5, color: "0047AB"
     pdf.move_down 4
 
-    gross_val = order.total_amount.to_f
-    fee_pct = platform_fee_percentage
-    fee_amount = (gross_val * fee_pct / 100.0).round(2)
-    net_disburse = (gross_val - fee_amount).round(2)
+    fin = order_financial_breakdown
+    gross_val = fin[:gross_amount].to_f
+    fee_pct = (fin[:commission_rate].to_f * 100).round(2)
+    fee_rate_label = fin[:is_accessories] ? "#{format('%.2f', fee_pct)}% + 18% GST" : "#{format('%.2f', fee_pct)}%"
+    fee_amount = fin[:commission_fee].to_f
+    net_disburse = fin[:net_payout_amount].to_f
 
     rows = if is_cod?
       [
         ["A", "Total Product Cost / Order Value (Collected by Seller from Customer)", currency(gross_val)],
-        ["B", "SalesPoints Platform Commission Fee Rate", "#{format('%.2f', fee_pct)}%"],
+        ["B", "SalesPoints Platform Commission Fee Rate", fee_rate_label],
         ["C", "Platform Fee Amount Owed to SalesPoints", currency(fee_amount)],
         ["D=C", "Net Amount to be Recovered / Adjusted by SalesPoints from Payout", currency(fee_amount)]
       ]
     else
       [
         ["A", "Total Gross Product / Order Value", currency(gross_val)],
-        ["B", "SalesPoints Platform Commission Fee Rate", "#{format('%.2f', fee_pct)}%"],
+        ["B", "SalesPoints Platform Commission Fee Rate", fee_rate_label],
         ["C", "Platform Fee Deducted by SalesPoints", "- #{currency(fee_amount)}"],
         ["D=A-C", "Net Disbursement Amount Payable to Seller", currency(net_disburse)]
       ]
@@ -346,13 +348,30 @@ class DeliveryOrderPdf
     @active_delivery_confirmation ||= order.try(:replacement_delivery_confirmation).presence || order.try(:delivery_confirmation)
   end
 
+  def order_financial_breakdown
+    @order_financial_breakdown ||= DealerPayoutService.new.calculate_order_financials(order)
+  rescue StandardError
+    gross = order.total_amount.to_d
+    rate = platform_fee_percentage.to_d / 100
+    fee = (gross * rate).round(2)
+    {
+      gross_amount: gross,
+      commission_rate: rate,
+      commission_fee: fee,
+      net_payout_amount: [gross - fee, 0.to_d].max.round(2),
+      is_accessories: false
+    }
+  end
+
   def platform_fee_percentage
     if order.respond_to?(:commission_rate) && order.commission_rate.to_f > 0
       order.commission_rate.to_f
     elsif is_b2b?
-      1.50
+      1.00
+    elsif order.respond_to?(:dealer_offer_id) && order.dealer_offer_id.present?
+      3.00
     else
-      2.50
+      2.00
     end
   end
 

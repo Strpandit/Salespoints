@@ -234,6 +234,16 @@ module Api
 
       private
 
+      def live_seller_settlement_amount(order)
+        stored = order.seller_settlement_amount.to_f
+        return stored if stored.positive?
+        return 0.0 if order.seller_dealer_id.blank? || order.cancelled? || order.payment_status == "failed" || order.refund_status == "completed"
+
+        DealerPayoutService.new.calculate_order_financials(order)[:net_payout_amount].to_f
+      rescue StandardError
+        0.0
+      end
+
       # nil when an older client did not send it (then the legacy retail-first lookup applies).
       def requested_order_type
         type = params[:order_type].to_s
@@ -268,7 +278,7 @@ module Api
           
           # Settlement
           settlement_status: order.settlement_status,
-          seller_settlement_amount: order.seller_settlement_amount.to_f,
+          seller_settlement_amount: live_seller_settlement_amount(order),
           refund_amount: order.refund_amount.to_f,
           refund_status: order.refund_status,
           

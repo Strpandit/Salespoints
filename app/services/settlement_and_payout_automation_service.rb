@@ -1,79 +1,4 @@
 class SettlementAndPayoutAutomationService
-  Result = Struct.new(:released_amount, :payout_created, :payout_id, :message, keyword_init: true)
-
-  def initialize(order: nil, dealer: nil)
-    @order = order
-    @dealer = dealer
-  end
-
-  # Process single order settlement
-  def process_order_settlement!
-    return unless @order.present?
-
-    Order.transaction do
-      order = Order.lock.includes(:seller_dealer, :return_requests).find(@order.id)
-      
-      # Re-validate eligibility after locking
-      raise StandardError, "Order no longer eligible for settlement" unless settlement_eligible?(order)
-      
-      # Check for active return/exchange/refund requests
-      if has_active_return_requests?(order)
-        Rails.logger.info("Order #{order.id} has active return requests, holding settlement")
-        return
-      end
-
-      # Release the hold
-      released_amount = order.seller_settlement_amount.to_d
-      
-      OrderSettlementService.new(order: order).call
-      order.reload
-
-      Rails.logger.info("Released settlement of #{released_amount} for order #{order.id}")
-    end
-  end
-
-  # Create automatic payout request if dealer meets criteria
-  def create_auto_payout_if_eligible!
-    return unless @dealer.present?
-
-    Dealer.transaction do
-      dealer = Dealer.lock.find(@dealer.id)
-      balance = dealer.settlement_balance.to_d
-
-      raise StandardError, "Insufficient balance for payout" unless balance > MarketplaceOrderFinancials.minimum_payout_threshold
-
-      # Check if dealer has pending payouts
-      if dealer.dealer_payouts.where(status: ["pending", "approved"]).exists?
-        Rails.logger.info("Dealer #{dealer.id} has pending payouts, skipping auto-payout")
-        return
-      end
-
-      # Create payout request
-      payout = DealerPayoutService.new(dealer: dealer).request!(
-        amount: balance,
-        note: "Automatic payout for settled orders"
-      )
-
-      # Try to onboard to Cashfree if not already done
-      onboard_to_cashfree!(dealer) if cashfree_payout_enabled?
-
-      Result.new(
-        released_amount: balance,
-        payout_created: true,
-        payout_id: payout.id,
-        message: "Payout request created for dealer #{dealer.id}"
-      )
-    end
-  rescue StandardError => e
-    Rails.logger.error("Auto payout creation error: #{e.message}")
-    Result.new(
-      released_amount: 0,
-      payout_created: false,
-      payout_id: nil,
-      message: e.message
-    )
-  end
-
   # Process payout through Cashfree
   def process_cashfree_payout!(payout:, admin:)
     Dealer.transaction do
@@ -151,20 +76,6 @@ class SettlementAndPayoutAutomationService
   end
 
   private
-
-  def settlement_eligible?(order)
-    return false unless order.payment_status.in?(%w[paid partially_refunded refunded])
-    return false unless order.status.in?(%w[processing shipped delivered])
-    return false unless order.settlement_status.in?(%w[pending on_hold partially_refunded])
-    return false unless order.settlement_due_at.present? && order.settlement_due_at <= Time.current
-    return false if order.seller_settlement_amount.to_d <= 0
-
-    true
-  end
-
-  def has_active_return_requests?(order)
-    order.return_requests.where(status: ["requested", "approved"]).exists?
-  end
 
   def ensure_beneficiary_onboarded!(dealer)
     return unless cashfree_payout_enabled?

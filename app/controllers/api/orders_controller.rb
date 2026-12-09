@@ -49,14 +49,6 @@ module Api
       status_counts = apply_filters(orders, skip_status: true).unscope(:order).group(:status).count
       orders = apply_filters(orders)
       paginated = orders.recent.page(params[:page]).per(params[:per_page] || 20)
-      # Only delivered orders still waiting on settlement can be released; skipping the rest avoids a
-      # reload (and the lost association cache) per row.
-      paginated.each do |order|
-        next unless order.delivered? && order.settlement_status.in?(%w[pending on_hold partially_refunded])
-
-        OrderSettlementService.process_if_due!(order)
-      end
-      # process_if_due! reloads records it touches, so (re)load what the serializer reads in bulk.
       ActiveRecord::Associations::Preloader.new(records: paginated.to_a, associations: SERIALIZER_PRELOADS).call
 
       render json: serialize_resource(paginated, OrderSerializer, base_url: request.base_url).merge(
@@ -101,7 +93,6 @@ module Api
     def show
       order = scoped_orders.includes(order_items: :product_variant).find_by(id: params[:id])
       return render json: { error: "Order not found" }, status: :not_found unless order
-      OrderSettlementService.process_if_due!(order)
 
       render json: serialize_resource(order, OrderSerializer, include: [:order_items, :return_requests], base_url: request.base_url).merge(
         message: "Order fetched successfully"

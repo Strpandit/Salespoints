@@ -387,7 +387,7 @@ module Api
           delivered_at: order.delivered_at&.iso8601,
           cancelled_at: order.cancelled_at&.iso8601,
           settlement_status: order.settlement_status || "on_hold",
-          seller_settlement_amount: order.seller_settlement_amount.to_f,
+          seller_settlement_amount: live_seller_settlement_amount(order),
           refund_amount: order.refund_amount.to_f,
           refund_status: order.refund_status || "none",
           items: order.order_items.map { |item| transform_retail_item(item) },
@@ -401,6 +401,16 @@ module Api
           can_update: (order.can_transition_to?("processing") || order.can_transition_to?("shipped")) && order.seller_dealer_id == current_dealer.id,
           next_status: order.status == "pending" ? "processing" : (order.status == "processing" ? "shipped" : nil)
         }
+    end
+
+    def live_seller_settlement_amount(order)
+      stored = order.seller_settlement_amount.to_f
+      return stored if stored.positive?
+      return 0.0 if order.seller_dealer_id.blank? || order.cancelled? || order.payment_status == "failed" || order.refund_status == "completed"
+
+      DealerPayoutService.new.calculate_order_financials(order)[:net_payout_amount].to_f
+    rescue StandardError
+      0.0
     end
 
     def order_kind_for(order)

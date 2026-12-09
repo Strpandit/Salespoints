@@ -74,7 +74,8 @@ module Api
 
         orders_list = []
         retail_orders.each do |o|
-          fin = service.calculate_order_financials(o) rescue { net_payout_amount: o.total_amount, commission_fee: (o.total_amount * 0.025).round(2), commission_rate: 0.025, gross_amount: o.total_amount }
+          fallback_rate = o.dealer_offer_id.present? ? 0.03 : 0.02
+          fin = service.calculate_order_financials(o) rescue { net_payout_amount: o.total_amount, commission_fee: (o.total_amount * fallback_rate).round(2), commission_rate: fallback_rate, gross_amount: o.total_amount }
           orders_list << {
             id: o.id,
             reference_number: o.order_number,
@@ -97,7 +98,7 @@ module Api
         end
 
         b2b_orders.each do |o|
-          fin = service.calculate_order_financials(o) rescue { net_payout_amount: o.total_amount, commission_fee: (o.total_amount * 0.015).round(2), commission_rate: 0.015, gross_amount: o.total_amount }
+          fin = service.calculate_order_financials(o) rescue { net_payout_amount: o.total_amount, commission_fee: (o.total_amount * 0.01).round(2), commission_rate: 0.01, gross_amount: o.total_amount }
           otype = o.source_type == "WholesalerPost" ? "wholesale" : "b2b"
           orders_list << {
             id: o.id,

@@ -52,15 +52,26 @@ class OrderRefundService
 
   def apply_settlement_recovery!(order)
     held_amount = order.settlement_status == "settled" ? 0.to_d : order.seller_settlement_amount.to_d
-    deduction_from_hold = [@amount, held_amount].min
-    extra_recovery = (@amount - deduction_from_hold).round(2)
 
-    if deduction_from_hold.positive?
+    if held_amount.positive?
+      deduction_from_hold = [@amount, held_amount].min
+      extra_recovery = (@amount - deduction_from_hold).round(2)
+
       remaining_settlement = (order.seller_settlement_amount.to_d - deduction_from_hold).round(2)
       order.update!(
         seller_settlement_amount: remaining_settlement,
         settlement_status: remaining_settlement.positive? ? "partially_refunded" : "refunded"
       )
+    else
+      # Live on-the-fly orders keep seller_settlement_amount at 0; only debit the ledger
+      # when the dealer has actually been settled/paid out for this order, otherwise blocking
+      # payout eligibility (via payment_status/refund_amount) avoids double-penalizing them.
+      active_payout = order.seller_dealer.present? ? DealerPayoutService.new(dealer: order.seller_dealer).find_active_payout_for_order(order) : nil
+      already_paid_out = order.settlement_status == "settled" || (active_payout.present? && active_payout.status == "paid")
+      extra_recovery = already_paid_out ? @amount : 0.to_d
+
+      fully_refunded = (@amount >= order.refundable_amount_remaining)
+      order.update!(settlement_status: fully_refunded ? "refunded" : "partially_refunded")
     end
 
     return unless extra_recovery.positive? && order.seller_dealer.present?
