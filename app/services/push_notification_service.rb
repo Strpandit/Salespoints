@@ -10,14 +10,15 @@ class PushNotificationService
   RETRYABLE_STATUS_CODES = [429, 500, 502, 503, 504].freeze
   TRANSIENT_ERRORS = [Net::OpenTimeout, Net::ReadTimeout, Errno::ECONNRESET, Errno::ECONNREFUSED, SocketError, OpenSSL::SSL::SSLError].freeze
   INTERNAL_PAYLOAD_KEYS = %w[delivery_channels visible_in_app notifiable_type notifiable_id].freeze
-  ORDER_RING_KINDS = %w[b2c_order_request b2b_order_request b2b_wholesaler_request offer_mart_order_placed b2c_order_broadcast b2b_order_broadcast].freeze
+  ORDER_RING_KINDS = %w[b2c_order_request b2b_order_request b2b_wholesaler_request offer_mart_order_placed b2c_order_broadcast b2b_order_broadcast wholesaler_quick_sell].freeze
   INFO_RING_KINDS = %w[new_wholesaler_post].freeze
-  ORDER_SOURCES = { "offer_mart_order_placed" => "offer_mart", "b2b_wholesaler_request" => "bulk_deal" }.freeze
+  ORDER_SOURCES = { "offer_mart_order_placed" => "offer_mart", "b2b_wholesaler_request" => "bulk_deal", "wholesaler_quick_sell" => "quick_sell" }.freeze
   RING_KINDS = (ORDER_RING_KINDS + INFO_RING_KINDS).freeze
   RING_DROPPED_KEYS = %w[items item_ids params].freeze
   FCM_DATA_BUDGET = 3200
   ESSENTIAL_DATA_KEYS = %w[notification_type notification_id screen role order_id params wholesaler_post_id product_id deal_id].freeze
   RING_TTL = "600s".freeze
+  ALERT_QUICK_SELL = "wholesaler_quick_sell".freeze
 
   def deliver(notification, tokens: nil)
     channels = notification.delivery_channels
@@ -140,7 +141,7 @@ class PushNotificationService
     data = {
       "ring_cancel" => "1",
       "order_id" => order.id.to_s,
-      "order_type" => order.is_a?(B2bOrder) ? "b2b" : "retail"
+      "order_type" => order.is_a?(B2bOrder) ? "b2b" : (order.is_a?(WholesalerPost) ? "quick_sell" : "retail")
     }
 
     tokens.each do |token|
@@ -236,6 +237,8 @@ class PushNotificationService
       end
     when B2bOrder
       order.request_status.to_s == "pending_request"
+    when WholesalerPost
+      order.approve_status.to_s == "broadcasting" && order.quick_sell_expires_at.present? && order.quick_sell_expires_at > Time.current
     else
       true
     end
@@ -299,7 +302,7 @@ class PushNotificationService
       "notification_type" => notif_type,
       "notification_id" => notification.id.to_s,
       "screen" => screen,
-      "role" => (notification.receiver_type == "Dealer" ? "dealer" : "customer")
+      "role" => (notification.receiver_type == "Dealer" ? "dealer" : notification.receiver_type == "AdminUser" ? "admin" : "customer")
     }
 
     if order_notifiable?(notifiable)
@@ -357,11 +360,16 @@ class PushNotificationService
 
     if ORDER_RING_KINDS.include?(type)
       data["alert_kind"] = "order"
-      data["order_type"] = type.start_with?("b2b") ? "b2b" : "retail"
+      data["order_type"] = type == ALERT_QUICK_SELL ? "quick_sell" : (type.start_with?("b2b") ? "b2b" : "retail")
       data["order_source"] = ORDER_SOURCES[type] if ORDER_SOURCES[type]
       data["order_id"] = notifiable.id.to_s if notifiable.respond_to?(:id)
-      data["screen"] = "DealerOrders"
-      data["params"] = { orderId: notifiable.id, role: "dealer" }.to_json if notifiable.respond_to?(:id)
+      if type == ALERT_QUICK_SELL
+        data["screen"] = "DealerWholesalerFeed"
+        data["params"] = { postId: notifiable.id }.to_json if notifiable.respond_to?(:id)
+      else
+        data["screen"] = "DealerOrders"
+        data["params"] = { orderId: notifiable.id, role: "dealer" }.to_json if notifiable.respond_to?(:id)
+      end
     elsif type == "new_wholesaler_post"
       post_id = (payload["wholesaler_post_id"] || notifiable&.id).to_s
       data["alert_kind"] = "wholesaler"
@@ -380,7 +388,8 @@ class PushNotificationService
         message: {
           token: device_token,
           data: ring_data(notification, data_payload).merge("title" => title, "body" => body, "ring" => "1"),
-          android: { priority: "high", ttl: RING_TTL }
+          # A Sell offer is only worth ringing for its 30 s; a late push must not ring after it ended.
+          android: { priority: "high", ttl: notification.notification_type.to_s == ALERT_QUICK_SELL ? "35s" : RING_TTL }
         }
       }
     end

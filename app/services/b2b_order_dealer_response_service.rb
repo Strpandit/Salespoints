@@ -285,11 +285,14 @@ class B2bOrderDealerResponseService
     open_items = order.b2b_order_items.open_items
     raise StandardError, "No open items available" if open_items.empty?
 
+    @quote_unit_price = order.quote_unit_price_override
+    @open_sourcing = order.open_sourcing?
     updated_items = resolve_all_items_for_seller(open_items)
     raise StandardError, "You don't have enough stock to fulfill this order" if updated_items.blank?
 
     updated_items.each do |item, source, pricing|
-      dealer_product_id = source.is_a?(WholesalerPost) ? source.dealer_product_id : source.id
+      # source is nil when the dealer accepts an open-sourcing request without holding the stock.
+      dealer_product_id = source.is_a?(WholesalerPost) ? source.dealer_product_id : source&.id
 
       item.update!(
         dealer_product_id: dealer_product_id,
@@ -443,7 +446,8 @@ class B2bOrderDealerResponseService
         pricing = Pricing::PriceCalculator.new(
           variant: dealer_product.product_variant,
           quantity: item.quantity,
-          user_type: :dealer
+          user_type: :dealer,
+          unit_price_override: @quote_unit_price
         ).call
 
         resolved << [item, wholesaler_post, pricing]
@@ -451,6 +455,20 @@ class B2bOrderDealerResponseService
         dealer_product = @dealer.dealer_products.live.for_b2b.find_by(
           product_variant_id: item.product_variant_id
         )
+
+        stocked = dealer_product.present? && dealer_product.stock_quantity.to_i >= item.quantity.to_i &&
+                  (item.product_variant_color_id.blank? || dealer_product.color_stock_for(item.product_variant_color_id) >= item.quantity.to_i)
+
+        if !stocked && @open_sourcing
+          # Open sourcing: the dealer arranges this item themselves, so no inventory is linked or deducted.
+          resolved << [item, nil, Pricing::PriceCalculator.new(
+            variant: item.product_variant,
+            quantity: item.quantity,
+            user_type: :dealer,
+            unit_price_override: @quote_unit_price
+          ).call]
+          next
+        end
 
         unless dealer_product
           Rails.logger.warn "Dealer #{@dealer.id} doesn't have product variant #{item.product_variant_id}"
@@ -469,7 +487,8 @@ class B2bOrderDealerResponseService
         pricing = Pricing::PriceCalculator.new(
           variant: dealer_product.product_variant,
           quantity: item.quantity,
-          user_type: :dealer
+          user_type: :dealer,
+          unit_price_override: @quote_unit_price
         ).call
 
         resolved << [item, dealer_product, pricing]
@@ -775,12 +794,7 @@ class B2bOrderDealerResponseService
   def deduct_b2b_stock!(item)
     if item.wholesaler_post_id.present?
       wholesaler_post = WholesalerPost.lock.find(item.wholesaler_post_id)
-      if wholesaler_post.stock_quantity.to_i < item.quantity.to_i
-        raise StandardError, "Insufficient stock for wholesaler post #{wholesaler_post.id}"
-      end
-      wholesaler_post.update!(
-        stock_quantity: wholesaler_post.stock_quantity - item.quantity
-      )
+      wholesaler_post.reserve_stock!(item.quantity)
 
       if item.dealer_product_id.present?
         dealer_product = DealerProduct.lock.find_by(id: item.dealer_product_id)

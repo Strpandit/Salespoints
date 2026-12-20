@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.0].define(version: 2026_12_04_000001) do
+ActiveRecord::Schema[8.0].define(version: 2026_12_20_000004) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -285,6 +285,12 @@ ActiveRecord::Schema[8.0].define(version: 2026_12_04_000001) do
     t.decimal "convenience_fee_amount", precision: 12, scale: 2, default: "0.0", null: false
     t.decimal "convenience_fee_gst", precision: 12, scale: 2, default: "0.0", null: false
     t.decimal "total_convenience_fee", precision: 12, scale: 2, default: "0.0", null: false
+    t.decimal "quoted_unit_price", precision: 12, scale: 2
+    t.decimal "quote_base_price", precision: 12, scale: 2
+    t.decimal "quote_sell_price", precision: 12, scale: 2
+    t.integer "quote_round", default: 0, null: false
+    t.datetime "quote_updated_at"
+    t.boolean "open_sourcing", default: false, null: false
     t.index ["broadcast_attempts"], name: "index_b2b_orders_on_broadcast_attempts"
     t.index ["buyer_dealer_id"], name: "index_b2b_orders_on_buyer_dealer_id"
     t.index ["buyer_payment_attempt_id"], name: "index_b2b_orders_on_buyer_payment_attempt_id"
@@ -1333,10 +1339,22 @@ ActiveRecord::Schema[8.0].define(version: 2026_12_04_000001) do
     t.integer "live_days", default: 7, null: false
     t.integer "min_order_quantity", default: 1, null: false
     t.string "slug"
+    t.boolean "gst_enabled", default: false, null: false
+    t.string "kind", default: "bulk_deal", null: false
+    t.datetime "published_at"
+    t.string "batch_id"
+    t.integer "batch_position", default: 0, null: false
+    t.bigint "product_variant_id"
+    t.datetime "quick_sell_expires_at"
+    t.bigint "quick_sell_order_id"
     t.index ["approve_status"], name: "index_wholesaler_posts_on_approve_status"
+    t.index ["batch_id"], name: "index_wholesaler_posts_on_batch_id"
     t.index ["dealer_id"], name: "index_wholesaler_posts_on_dealer_id"
     t.index ["dealer_product_id"], name: "index_wholesaler_posts_on_dealer_product_id"
+    t.index ["kind", "approve_status"], name: "index_wholesaler_posts_on_kind_and_approve_status"
+    t.index ["quick_sell_expires_at"], name: "index_wholesaler_posts_on_open_quick_sell", where: "((approve_status)::text = 'broadcasting'::text)"
     t.index ["pincodes"], name: "index_wholesaler_posts_on_pincodes", using: :gin
+    t.index ["product_variant_id"], name: "index_wholesaler_posts_on_product_variant_id"
     t.index ["reviewed_by_admin_id"], name: "index_wholesaler_posts_on_reviewed_by_admin_id"
     t.index ["slug"], name: "index_wholesaler_posts_on_slug", unique: true
   end
@@ -1425,4 +1443,5 @@ ActiveRecord::Schema[8.0].define(version: 2026_12_04_000001) do
   add_foreign_key "wholesaler_posts", "admin_users", column: "reviewed_by_admin_id"
   add_foreign_key "wholesaler_posts", "dealer_products"
   add_foreign_key "wholesaler_posts", "dealers"
+  add_foreign_key "wholesaler_posts", "product_variants"
 end

@@ -14,6 +14,7 @@ module Api
 
     skip_before_action :authenticate_request!, only: [:shop_index, :similar, :check_pincode]
     before_action :set_dealer_product, only: [:show, :update, :update_stock, :approve, :reject, :revert_to_pending, :destroy, :toggle_active]
+    before_action :block_deleted_dealer_product!, only: [:update, :update_stock, :approve, :reject, :revert_to_pending, :toggle_active]
 
     def index
       if current_dealer
@@ -21,6 +22,8 @@ module Api
 
         if params[:approve_status].present? && params[:approve_status] != "all"
           items = items.where(approve_status: params[:approve_status])
+        else
+          items = items.not_deleted
         end
 
         if params[:is_active].present? && params[:is_active] != "all"
@@ -104,6 +107,8 @@ module Api
 
         if params[:approve_status].present? && params[:approve_status] != "all"
           items = items.where(approve_status: params[:approve_status])
+        else
+          items = items.not_deleted
         end
 
         if params[:is_active].present? && params[:is_active] != "all"
@@ -422,8 +427,10 @@ module Api
     def destroy
       return unauthorized("Unauthorized") unless authorized_dealer_product_action?
 
-      @dealer_product.destroy
-      render json: { message: "Dealer product removed" }, status: :ok
+      return render json: { error: "Dealer product not found" }, status: :not_found if @dealer_product.deleted?
+
+      @dealer_product.mark_deleted!
+      render json: { message: "Dealer product deleted" }, status: :ok
     end
 
     def toggle_active
@@ -832,6 +839,10 @@ module Api
       # dealer_products has no slug column; the previous slug fallback raised a 500 for unknown ids.
       @dealer_product = DealerProduct.find_by(id: params[:id])
       render json: { error: "Dealer product not found" }, status: :not_found unless @dealer_product
+    end
+
+    def block_deleted_dealer_product!
+      render json: { error: "This product has been deleted" }, status: :unprocessable_entity if @dealer_product&.deleted?
     end
 
     def authorized_dealer_product_action?

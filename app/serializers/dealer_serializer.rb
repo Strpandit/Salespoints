@@ -1,7 +1,7 @@
 class DealerSerializer < ApplicationSerializer
 
   attributes :first_name, :last_name, :email, :phone, :gender, :country_code, :status, :dealer_code, :full_name, :created_at, :updated_at,
-             :pending_deletion_request, :settlement_balance, :otp_verified, :pincode
+             :pending_deletion_request, :settlement_balance, :otp_verified, :pincode, :is_distributor
  
   has_one :dealer_profile
   has_one :dealer_location
@@ -13,6 +13,10 @@ class DealerSerializer < ApplicationSerializer
     return false if options[:viewer].to_s == "admin"
 
     !(options[:viewer].to_s == "dealer" && options[:viewer_id].to_s == object.id.to_s)
+  end
+
+  def is_distributor
+    object.distributor?
   end
 
   def email

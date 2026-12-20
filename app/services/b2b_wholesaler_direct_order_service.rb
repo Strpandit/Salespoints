@@ -30,7 +30,8 @@ class B2bWholesalerDirectOrderService
     end
     
     subtotal = unit_price * @quantity
-    gst_amount = calculate_gst(unit_price, @quantity)
+    # GST is optional per bulk deal (off by default): the price is final unless the seller enabled GST.
+    gst_amount = @wholesaler_post.gst_enabled? ? calculate_gst(unit_price, @quantity) : 0
     total_amount = subtotal
 
     if @payment_method.present? && @payment_method == "cod"

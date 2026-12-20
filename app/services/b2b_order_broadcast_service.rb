@@ -37,6 +37,26 @@ class B2bOrderBroadcastService
     close_if_nobody_left! if @current_radius >= MAX_RADIUS
   end
 
+  # The buyer raised their quoted price: every dealer still holding an open request hears about the new price.
+  def quote_update_broadcast!
+    items = @order.b2b_order_items.open_items.includes(product_variant: :product).to_a
+    return 0 if items.empty?
+
+    notified = 0
+    @order.b2b_order_offers.open_state.includes(:dealer).find_each do |offer|
+      dealer = offer.dealer
+      next if dealer.blank? || dealer.status != "active"
+
+      offer.update!(delivery_payload: serialized_offer_items(items))
+      send_dealer_order_request_template(offer, dealer, items)
+      create_in_app_notification_for_seller(dealer, offer, items, price_update: true)
+      notified += 1
+    rescue StandardError => e
+      Rails.logger.warn("[B2bOrderBroadcastService] quote update for dealer #{dealer&.id} failed: #{e.message}")
+    end
+    notified
+  end
+
   private
 
   def close_if_nobody_left!
@@ -114,6 +134,48 @@ class B2bOrderBroadcastService
       buyer_lng = @order.longitude.to_f
     end
 
+    return find_dealers_with_stock(items, buyer_lat, buyer_lng) unless @order.open_sourcing?
+
+    # Every active dealer inside the radius gets the alert, whether or not they stock the product
+    # (stock is still checked when a dealer actually accepts).
+    matches = {}
+    items = items.select { |item| item.product_variant_id.present? }
+    return matches if items.empty?
+
+    Dealer.active
+          .where.not(id: @order.buyer_dealer_id)
+          .joins(:dealer_location)
+          .where(dealer_locations: { is_active: true })
+          .where.not(dealer_locations: { latitude: nil })
+          .where.not(dealer_locations: { longitude: nil })
+          .includes(:dealer_location)
+          .find_each do |dealer|
+      location = dealer.dealer_location
+
+      straight_km = DealerLocation.distance_km(buyer_lat, buyer_lng, location.latitude.to_f, location.longitude.to_f)
+      next if straight_km > @current_radius
+
+      distance_info = GoogleMapsService.instance.driving_distance(
+        buyer_lat,
+        buyer_lng,
+        location.latitude.to_f,
+        location.longitude.to_f
+      )
+      distance = distance_info.present? ? distance_info[:distance_km] : straight_km
+
+      next if distance > @current_radius
+
+      seller_radius = location.service_radius_km.to_f
+      next if seller_radius.positive? && distance > seller_radius
+
+      matches[dealer] = items.dup
+    end
+
+    matches
+  end
+
+  # Original rule (orders placed before open sourcing): only dealers holding enough stock are alerted.
+  def find_dealers_with_stock(items, buyer_lat, buyer_lng)
     matches = {}
 
     items.each do |item|
@@ -235,19 +297,21 @@ class B2bOrderBroadcastService
     offer.update!(whatsapp_status: "failed", failed_at: Time.current, failure_reason: e.message)
   end
 
-  def create_in_app_notification_for_seller(dealer, offer, matched_items)
+  def create_in_app_notification_for_seller(dealer, offer, matched_items, price_update: false)
     total_items = matched_items.sum(&:quantity)
     total_amount = matched_items.sum(&:total_price)
     first_item = matched_items.first
     product_name = first_item&.product_variant&.product&.name || "Product"
+
+    title, message = seller_request_copy(price_update, total_items, product_name, total_amount, first_item)
 
     NotificationService.deliver(
       recipient: dealer,
       actor: @actor,
       notifiable: @order,
       kind: "b2b_order_request",
-      title: "📦 New Order Request",
-      message: "#{@actor.dealer_code} wants to buy #{total_items} unit(s) of #{product_name}. Total: ₹#{total_amount}",
+      title: title,
+      message: message,
       visible_in_app: true,
       delivery_channels: { push: true, whatsapp: false, sms: false, email: true, in_app: true },
       payload: {
@@ -261,8 +325,35 @@ class B2bOrderBroadcastService
         items: serialized_offer_items(matched_items),
         broadcast_radius: @current_radius,
         rebroadcast: false
-      }.merge(request_alert_details(dealer, product_name, total_items, first_item))
+      }.merge(quote_payload(price_update)).merge(request_alert_details(dealer, product_name, total_items, first_item))
     )
+  end
+
+  def seller_request_copy(price_update, total_items, product_name, total_amount, first_item)
+    return ["📦 New Order Request", "#{@actor.dealer_code} wants to buy #{total_items} unit(s) of #{product_name}. Total: ₹#{total_amount}"] unless @order.quote_active?
+
+    offered = format("%.2f", @order.quoted_unit_price)
+    listed = format("%.2f", @order.quote_sell_price)
+    if price_update
+      ["💰 Buyer Raised Their Price",
+       "#{@actor.dealer_code} now offers ₹#{offered} per unit (listed ₹#{listed}) for #{total_items} unit(s) of #{product_name}. Total: ₹#{total_amount}"]
+    else
+      ["📦 New Order Request – Price Offer",
+       "#{@actor.dealer_code} wants #{total_items} unit(s) of #{product_name} at ₹#{offered} per unit (listed ₹#{listed}). Total: ₹#{total_amount}"]
+    end
+  end
+
+  # The dealer cost (base price) is never shared with sellers; they only see the buyer's offer and the listed price.
+  def quote_payload(price_update)
+    return {} unless @order.quote_active?
+
+    {
+      price_offer: true,
+      quoted_unit_price: @order.quoted_unit_price.to_f,
+      listed_unit_price: @order.quote_sell_price.to_f,
+      quote_round: @order.quote_round,
+      price_updated: price_update
+    }
   end
 
   def request_alert_details(dealer, product_name, total_items, first_item = nil)

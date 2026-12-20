@@ -106,12 +106,29 @@ module Api
         payment_status: payment_status,
         pincode: pincode,
         delivery_address: delivery_address,
-        use_business_address: use_business_address
+        use_business_address: use_business_address,
+        quoted_price: params[:quoted_price]
       ).call
 
       render json: serialize_resource(order, B2bOrderSerializer, base_url: request.base_url).merge(
         message: "Request sent to nearby dealers"
       ), status: :created
+    rescue StandardError => e
+      render_error(e)
+    end
+
+    # Buyer raises the price they quoted while the request is still waiting for a dealer.
+    def increase_quote
+      order = current_dealer.buyer_b2b_orders.find_by(id: params[:id])
+      return render json: { error: "Request not found" }, status: :not_found unless order
+      return render json: { error: "Please enter your new price." }, status: :unprocessable_entity if params[:quoted_price].to_s.strip.blank?
+
+      order, notified = B2bOrderQuoteService.new(order: order, buyer: current_dealer, price: params[:quoted_price]).call
+
+      render json: serialize_resource(order, B2bOrderSerializer, base_url: request.base_url).merge(
+        notified_dealers: notified,
+        message: "Your updated price of ₹#{format('%.2f', order.quoted_unit_price)} has been sent to nearby dealers."
+      ), status: :ok
     rescue StandardError => e
       render_error(e)
     end

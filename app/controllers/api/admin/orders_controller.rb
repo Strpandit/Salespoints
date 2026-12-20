@@ -404,7 +404,7 @@ module Api
 
       def b2b_item_image_url(item)
         blob = if item.try(:wholesaler_post_id).present?
-                 item.wholesaler_post&.media&.first&.blob
+                 item.wholesaler_post&.primary_media_blob
                elsif item.try(:dealer_product_id).present?
                  dp = item.dealer_product
                  dp&.media&.first&.blob || dp&.product_variant&.media&.first&.blob || dp&.product&.media&.first&.blob

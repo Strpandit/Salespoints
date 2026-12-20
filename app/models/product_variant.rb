@@ -1,4 +1,6 @@
 class ProductVariant < ApplicationRecord
+  include PositivePriceValidation
+
   belongs_to :product
 
   has_many :dealer_products
@@ -6,6 +8,7 @@ class ProductVariant < ApplicationRecord
 
   validates :variant_sku, presence: true
   validates :selling_price, :dealer_selling_price, presence: true, numericality: true
+  validates_positive_price :price, :dealer_price, :selling_price, :dealer_selling_price
 
   scope :active, -> { where(is_active: true, deleted_at: nil) }
 

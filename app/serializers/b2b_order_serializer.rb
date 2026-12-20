@@ -5,7 +5,7 @@ class B2bOrderSerializer < ApplicationSerializer
              :buyer_name, :seller_name, :open_items_count, :accepted_items_count, :latitude, :longitude,
              :payment_method, :payment_status, :request_status, :source_type, :is_direct_buy,
              :payment_link_sent_at, :confirmed_at, :payment_confirmed_at, :shipped_at, :delivered_at,
-             :status_note, :payment_token, :billing_address, :shipping_address, :can_cancel
+             :status_note, :payment_token, :billing_address, :shipping_address, :can_cancel, :quote
 
   has_many :b2b_order_items
   has_one :delivery_confirmation
@@ -47,6 +47,27 @@ class B2bOrderSerializer < ApplicationSerializer
     return false unless object.buyer_dealer_id == options[:viewer_id]
 
     BuyerOrderCancellationService.b2b_cancellable?(object)
+  end
+
+  # Price-offer details. Only the buyer sees the allowed range (dealer cost .. listed price); sellers only see the offer.
+  def quote
+    return nil unless object.quote_active?
+
+    base = {
+      active: true,
+      quoted_price: object.quoted_unit_price.to_f,
+      listed_price: object.quote_sell_price.to_f,
+      round: object.quote_round,
+      updated_at: object.quote_updated_at
+    }
+    return base unless options[:viewer] == :dealer && options[:viewer_id] == object.buyer_dealer_id
+
+    base.merge(
+      min_price: object.quoted_unit_price.to_f,
+      max_price: object.quote_sell_price.to_f,
+      base_price: object.quote_base_price.to_f,
+      can_increase: object.quote_can_increase?
+    )
   end
 
   def open_items_count

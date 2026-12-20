@@ -10,16 +10,27 @@ class DealerProduct < ApplicationRecord
   has_many :order_items, dependent: :nullify
   has_many :b2b_order_items, dependent: :nullify
 
-  enum :approve_status, { pending: 0, approved: 1, rejected: 2 }
+  enum :approve_status, { pending: 0, approved: 1, rejected: 2, deleted: 3 }
 
   validates :stock_quantity, numericality: { greater_than_or_equal_to: 0 }
-  validates :product_variant_id, uniqueness: { scope: :dealer_id }
+  # A deleted listing keeps its row (orders point at it) but must not block listing the same variant again.
+  validates :product_variant_id, uniqueness: { scope: :dealer_id, conditions: -> { where.not(approve_status: 3) } }
   validates :sell_in_b2b, inclusion: { in: [true, false] }
   validates :sell_in_b2c, inclusion: { in: [true, false] }
   validate :at_least_one_sales_channel_enabled
 
   before_save :sync_total_stock_from_colors
   after_commit :notify_out_of_stock, on: :update
+
+  # Delete = status "deleted" only: hidden everywhere, never live again. Its bulk deals and offers are
+  # marked deleted too; past orders keep pointing at the rows.
+  def mark_deleted!
+    transaction do
+      update_columns(approve_status: self.class.approve_statuses[:deleted], is_active: false, updated_at: Time.current)
+      wholesaler_posts.where.not(approve_status: "deleted").update_all(approve_status: "deleted", updated_at: Time.current)
+      dealer_offers.where.not(approve_status: "deleted").update_all(approve_status: "deleted", is_active: false, updated_at: Time.current)
+    end
+  end
 
   def color_stock_for(color_id)
     return stock_quantity if color_stocks.blank?
@@ -80,6 +91,7 @@ class DealerProduct < ApplicationRecord
     joins(:dealer).where(dealers: { deleted_at: nil, status: 'active' })
   }
   scope :live, -> { with_active_dealer.where(is_active: true, approve_status: 1).where("dealer_products.stock_quantity > 0 OR dealer_products.stock_quantity IS NULL") }
+  scope :not_deleted, -> { where.not(approve_status: 3) }
   scope :for_b2b, -> { where(sell_in_b2b: true) }
   scope :for_b2c, -> { where(sell_in_b2c: true) }
   

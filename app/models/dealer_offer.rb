@@ -1,6 +1,7 @@
 class DealerOffer < ApplicationRecord
   include AttachableMediaValidations
   include LiveDuration
+  include PositivePriceValidation
 
   belongs_to :dealer
   belongs_to :dealer_product
@@ -12,7 +13,7 @@ class DealerOffer < ApplicationRecord
   has_many :flash_sale_items, as: :item, dependent: :destroy
   has_many_attached :media
 
-  APPROVE_STATUSES = %w[pending approved rejected].freeze
+  APPROVE_STATUSES = %w[pending approved rejected deleted].freeze
 
   SCHEME_CATEGORIES = %w[
     special_price
@@ -45,8 +46,7 @@ class DealerOffer < ApplicationRecord
   validates :product_condition, inclusion: { in: PRODUCT_CONDITIONS }
   validates :approve_status, inclusion: { in: APPROVE_STATUSES }
   validates :slug, presence: true, uniqueness: true
-  validates :offer_price,
-            numericality: { greater_than_or_equal_to: 0 }
+  validates_positive_price :offer_price, required: true
   validates :available_quantity, :sold_quantity,
             numericality: { greater_than_or_equal_to: 0, only_integer: true }
   validate :offer_window_valid
@@ -60,6 +60,7 @@ class DealerOffer < ApplicationRecord
   LIVE_UNTIL_SQL = "(COALESCE(dealer_offers.reuploaded_at, GREATEST(COALESCE(dealer_offers.offer_starts_at, dealer_offers.created_at), dealer_offers.created_at)) + (dealer_offers.live_days * INTERVAL '1 day'))".freeze
 
   scope :approved, -> { where(approve_status: "approved") }
+  scope :not_deleted, -> { where.not(approve_status: "deleted") }
   scope :visible_to_marketplace, -> {
     now = Time.current
     joins(:dealer)
@@ -71,6 +72,15 @@ class DealerOffer < ApplicationRecord
       .where("#{LIVE_UNTIL_SQL} >= ?", now)
   }
   scope :by_pincode, ->(pincode) { where("? = ANY(pincodes)", pincode.to_s) }
+
+  def deleted?
+    approve_status == "deleted"
+  end
+
+  # Delete = status "deleted" only: hidden, never live again; placed orders keep pointing at it.
+  def mark_deleted!
+    update_columns(approve_status: "deleted", is_active: false, updated_at: Time.current)
+  end
 
   def to_param
     slug.presence || id.to_s

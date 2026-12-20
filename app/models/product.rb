@@ -1,6 +1,9 @@
 class Product < ApplicationRecord
   include AttachableMediaValidations
   include PrimaryMediaAttachable
+  include PositivePriceValidation
+
+  validates_positive_price :price, :selling_price, :dealer_price, :dealer_selling_price
 
   belongs_to :category
   belongs_to :brand

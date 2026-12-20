@@ -19,6 +19,41 @@ class WholesalerPostNotificationService
       Rails.logger.error("[WholesalerPostNotificationService] notify_created! failed: #{e.message}")
     end
 
+    # A dealer just pressed Sell: super admins and the admins of the post's pincodes hear about it straight away.
+    def notify_quick_sell_started!(post, recipients_count)
+      admin_recipients(post, require_email: false).each do |admin|
+        NotificationService.deliver(
+          recipient: admin,
+          actor: post.dealer,
+          notifiable: post,
+          kind: "wholesaler_quick_sell_created",
+          title: "Dealer stock offer sent to nearby dealers",
+          message: "#{dealer_label(post.dealer)} is offering #{post.stock_quantity} unit(s) of #{post.title} at ₹#{post.price.to_f.round(2)} to #{recipients_count} nearby dealer(s).",
+          payload: post_payload(post).merge(recipients_count: recipients_count),
+          delivery_channels: { push: true, in_app: true, email: false }
+        )
+      end
+    rescue StandardError => e
+      Rails.logger.error("[WholesalerPostNotificationService] notify_quick_sell_started! failed: #{e.message}")
+    end
+
+    def notify_quick_sell_accepted!(post, order)
+      admin_recipients(post, require_email: false).each do |admin|
+        NotificationService.deliver(
+          recipient: admin,
+          actor: order.buyer_dealer,
+          notifiable: order,
+          kind: "wholesaler_quick_sell_accepted_admin",
+          title: "Dealer stock offer accepted",
+          message: "\"#{post.title}\" from #{dealer_label(post.dealer)} was accepted by #{dealer_label(order.buyer_dealer)}. Order ##{order.reference_number}.",
+          payload: { order_id: order.reference_number, wholesaler_post_id: post.id },
+          delivery_channels: { push: true, in_app: true, email: false }
+        )
+      end
+    rescue StandardError => e
+      Rails.logger.error("[WholesalerPostNotificationService] notify_quick_sell_accepted! failed: #{e.message}")
+    end
+
     def notify_approved!(post)
       dealer = post.dealer
       return unless dealer
@@ -130,7 +165,7 @@ class WholesalerPostNotificationService
 
     private
 
-    def admin_recipients(post = nil)
+    def admin_recipients(post = nil, require_email: true)
       recipients = AdminUser.where(is_super_admin: true).where(status: "active").to_a
       recipients += AdminUser.joins(:roles).where(status: "active", roles: { name: "super_admin" }).to_a
 
@@ -140,7 +175,8 @@ class WholesalerPostNotificationService
         recipients += area_admins.to_a
       end
 
-      recipients.uniq(&:id).select { |a| a.email.present? }
+      recipients = recipients.uniq(&:id)
+      require_email ? recipients.select { |a| a.email.present? } : recipients
     end
 
     def dealer_label(dealer)

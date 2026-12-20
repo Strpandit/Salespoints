@@ -651,8 +651,7 @@ module Api
                           .select("products.name as product_title, SUM(order_items.quantity) as units_total, SUM(order_items.total_price) as revenue_total")
       
       b2b_items = B2bOrderItem.joins(:b2b_order)
-                              .joins("INNER JOIN dealer_products ON dealer_products.id = b2b_order_items.dealer_product_id")
-                              .joins("INNER JOIN products ON products.id = dealer_products.product_id")
+                              .joins("INNER JOIN products ON products.id = COALESCE((SELECT dp.product_id FROM dealer_products dp WHERE dp.id = b2b_order_items.dealer_product_id), (SELECT pv.product_id FROM product_variants pv WHERE pv.id = b2b_order_items.product_variant_id))")
                               .where(b2b_orders: { created_at: date_range })
                               .group("products.name")
                               .select("products.name as product_title, SUM(b2b_order_items.quantity) as units_total, SUM(b2b_order_items.total_price) as revenue_total")
@@ -694,8 +693,7 @@ module Api
                           .select("products.name as product_title, SUM(order_items.quantity) as units_total, SUM(order_items.total_price) as revenue_total")
       
       b2b_items = B2bOrderItem.joins(:b2b_order)
-                              .joins("INNER JOIN dealer_products ON dealer_products.id = b2b_order_items.dealer_product_id")
-                              .joins("INNER JOIN products ON products.id = dealer_products.product_id")
+                              .joins("INNER JOIN products ON products.id = COALESCE((SELECT dp.product_id FROM dealer_products dp WHERE dp.id = b2b_order_items.dealer_product_id), (SELECT pv.product_id FROM product_variants pv WHERE pv.id = b2b_order_items.product_variant_id))")
                               .where(b2b_orders: { created_at: date_range, seller_dealer_id: dealer_id })
                               .where.not(b2b_orders: { status: %w[cancelled pending_request pending_payment rejected_request expired_request] })
                               .where.not(b2b_orders: { request_status: %w[rejected_request expired_request pending_request] })

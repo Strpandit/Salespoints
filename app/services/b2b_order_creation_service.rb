@@ -19,13 +19,16 @@ class B2bOrderCreationService
       final_order = request_order
 
       request_order.b2b_order_items.accepted_items.order(:id).each do |request_item|
-        _, dealer_product_id = resolve_source!(request_item)
+        _, dealer_product_id = resolve_source!(request_item, request_order)
 
         request_item.update!(
           dealer_product_id: dealer_product_id,
           status: "accepted",
           responded_at: request_item.responded_at || Time.current
         )
+
+        # Open-sourcing items accepted without stock have no inventory link: nothing to deduct.
+        next if request_order.open_sourcing? && request_item.wholesaler_post_id.blank? && dealer_product_id.blank?
 
         deduct_stock!(request_item) unless request_order.is_direct_buy?
       end
@@ -52,12 +55,7 @@ class B2bOrderCreationService
     if request_item.wholesaler_post_id.present?
       wholesaler_post = WholesalerPost.lock.find_by(id: request_item.wholesaler_post_id)
       raise StandardError, "Wholesaler post not found" unless wholesaler_post
-      if wholesaler_post.stock_quantity.to_i < request_item.quantity.to_i
-        raise StandardError, "Insufficient stock for wholesaler buy #{wholesaler_post.id}"
-      end
-      wholesaler_post.update!(
-        stock_quantity: wholesaler_post.stock_quantity.to_i - request_item.quantity.to_i
-      )
+      wholesaler_post.reserve_stock!(request_item.quantity)
     elsif request_item.dealer_product_id.present?
       dealer_product = DealerProduct.lock.find_by(id: request_item.dealer_product_id)
       raise StandardError, "Dealer product not found" unless dealer_product
@@ -91,13 +89,16 @@ class B2bOrderCreationService
     end
   end
 
-  def resolve_source!(request_item)
+  def resolve_source!(request_item, request_order = nil)
     if request_item.wholesaler_post_id.present?
       wholesaler_post = WholesalerPost.lock.find_by(id: request_item.wholesaler_post_id)
       raise StandardError, "Wholesaler post not found" unless wholesaler_post
       raise StandardError, "Dealer product missing for wholesaler post #{wholesaler_post.id}" if wholesaler_post.dealer_product_id.blank?
       [wholesaler_post, wholesaler_post.dealer_product_id]
     else
+      if request_item.dealer_product_id.blank? && request_order&.open_sourcing?
+        return [nil, nil]
+      end
       raise StandardError, "Dealer product missing for request item #{request_item.id}" if request_item.dealer_product_id.blank?
       dealer_product = DealerProduct.lock.find_by(id: request_item.dealer_product_id)
       raise StandardError, "Dealer product not found" unless dealer_product

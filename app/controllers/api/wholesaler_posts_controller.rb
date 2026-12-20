@@ -9,20 +9,28 @@ module Api
     def index
       stats_scope = nil
       admin_scope = nil
-      posts = WholesalerPost.includes(
+      posts = WholesalerPost.bulk_deals.includes(
         :media_attachments,
         dealer: :dealer_profile,
+        product_variant: { product: { media_attachments: :blob } },
         dealer_product: [
           { product: { media_attachments: :blob } },
           { product_variant: { product: { media_attachments: :blob } } }
         ]
-      ).order(Arel.sql("COALESCE(rating, 0) DESC"), created_at: :desc)
+      ).order(*feed_group_order(:rating))
 
-      if current_dealer.present?
+      if current_dealer.present? && params[:status] == "deleted"
+        # "Deleted" filter: only the dealer's own deleted posts.
+        posts = posts.where(dealer_id: current_dealer.id, approve_status: "deleted")
+        stats_scope = posts
+      elsif current_dealer.present?
         dealer_pincode = current_dealer.pincode
+        # "My Posts" also lists the dealer's own deleted posts (read-only, with their order history).
+        show_own_deleted = params[:feed] == "mine"
         posts = posts.where(
-          "dealer_id = :dealer_id OR (approve_status = :approved AND #{WholesalerPost::LIVE_UNTIL_SQL} > :now AND :dealer_pincode = ANY(pincodes))",
+          "(dealer_id = :dealer_id AND (approve_status <> 'deleted' OR :show_own_deleted)) OR (approve_status = :approved AND #{WholesalerPost::LIVE_UNTIL_SQL} > :now AND :dealer_pincode = ANY(pincodes))",
           dealer_id: current_dealer.id,
+          show_own_deleted: show_own_deleted,
           approved: "approved",
           now: Time.current,
           dealer_pincode: dealer_pincode
@@ -46,6 +54,7 @@ module Api
         else
           posts = current_admin.accessible_wholesale_posts(posts)
         end
+        posts = posts.not_broadcasting
         admin_scope = posts
         posts = apply_admin_status_filter(posts, params[:status])
         posts = apply_admin_status_filter(posts, params[:approve_status])
@@ -84,17 +93,18 @@ module Api
         posts = posts.where("? = ANY(pincodes)", params[:pincode])
       end
 
+      # reorder (not order): the base query already sorts by rating, which would otherwise win over the chosen sort.
       case params[:sort_by]
       when "oldest"
-        posts = posts.order("wholesaler_posts.created_at ASC")
+        posts = posts.reorder("wholesaler_posts.created_at ASC")
       when "price_asc"
-        posts = posts.order("wholesaler_posts.price ASC")
+        posts = posts.reorder("wholesaler_posts.price ASC", "wholesaler_posts.created_at DESC")
       when "price_desc"
-        posts = posts.order("wholesaler_posts.price DESC")
+        posts = posts.reorder("wholesaler_posts.price DESC", "wholesaler_posts.created_at DESC")
       when "rating_desc"
-        posts = posts.order("wholesaler_posts.rating DESC")
-      else
-        posts = posts.order("wholesaler_posts.created_at DESC")
+        posts = posts.reorder("wholesaler_posts.rating DESC", "wholesaler_posts.created_at DESC")
+      when "newest"
+        posts = posts.reorder(*feed_group_order(:newest))
       end
 
       per_page = (params[:per_page] || 20).to_i.clamp(1, 100)
@@ -125,6 +135,7 @@ module Api
       post = WholesalerPost.includes(
         :media_attachments,
         dealer: :dealer_profile,
+        product_variant: { product: { media_attachments: :blob } },
         dealer_product: [
           { product: { media_attachments: :blob } },
           { product_variant: { product: { media_attachments: :blob } } }
@@ -151,7 +162,8 @@ module Api
       post.approve_status = "pending"
       post.listing_edit = true
 
-      return render json: { error: "Invalid dealer product selection" }, status: :unprocessable_entity if invalid_dealer_product?(post.dealer_product_id)
+      link_error = product_link_error(post)
+      return render json: { error: link_error }, status: :unprocessable_entity if link_error
 
       if post.save
         WholesalerPostNotificationService.notify_created!(post)
@@ -161,10 +173,191 @@ module Api
       end
     end
 
+    # "Sell": same details as a bulk-deal post, but the offer rings every dealer in range for QuickSellService::RING_SECONDS.
+    # Whoever accepts first buys the whole stock; otherwise the post goes to admin review like any bulk deal.
+    def quick_sell
+      return render json: { error: "Only dealers can create posts" }, status: :forbidden unless current_dealer
+
+      attrs = params[:wholesaler_post]
+      return render json: { error: "Post details are required" }, status: :unprocessable_entity if attrs.blank?
+      return render json: { error: "At least one pincode required" }, status: :unprocessable_entity if attrs[:pincodes].blank?
+
+      location = current_dealer.dealer_location
+      if location&.latitude.blank? || location&.longitude.blank?
+        return render json: { error: "Please set your business location before using Sell, so nearby dealers can be found." }, status: :unprocessable_entity
+      end
+      if current_dealer.wholesaler_posts.quick_sell_open.where("quick_sell_expires_at > ?", Time.current).exists?
+        return render json: { error: "Your previous offer is still ringing. Please wait for it to finish." }, status: :unprocessable_entity
+      end
+
+      post = current_dealer.wholesaler_posts.new(wholesaler_post_params)
+      post.kind = "bulk_deal"
+      post.approve_status = "broadcasting"
+      post.quick_sell_expires_at = QuickSellService::RING_SECONDS.seconds.from_now
+      post.listing_edit = true
+
+      link_error = product_link_error(post)
+      return render json: { error: link_error }, status: :unprocessable_entity if link_error
+      if post.stock_quantity.to_i < 1
+        return render json: { error: "Stock must be at least 1 unit" }, status: :unprocessable_entity
+      end
+
+      unless post.save
+        return render json: { error: post.errors.full_messages }, status: :unprocessable_entity
+      end
+
+      recipients = QuickSellService.start!(post)
+      post.reload
+      message = if recipients.zero?
+        "No dealers were found nearby, so your post was submitted for admin review."
+      else
+        "Your offer was sent to #{recipients} nearby dealer(s). It becomes a normal bulk deal if nobody accepts in #{QuickSellService::RING_SECONDS} seconds."
+      end
+      render json: {
+        data: post_payload(post),
+        quick_sell: { ring_seconds: QuickSellService::RING_SECONDS, recipients_count: recipients, expires_at: post.quick_sell_expires_at },
+        message: message
+      }, status: :created
+    end
+
+    # Sell offers that are ringing for this dealer right now (the web app polls this; phones get a push).
+    def open_quick_sells
+      return render json: { error: "Only dealers can view offers" }, status: :forbidden unless current_dealer
+
+      post_ids = Notification.where(receiver: current_dealer, notification_type: QuickSellService::ALERT_KIND, notifiable_type: "WholesalerPost")
+                             .where("notifications.created_at > ?", (QuickSellService::RING_SECONDS + 60).seconds.ago)
+                             .pluck(:notifiable_id)
+      posts = WholesalerPost.quick_sell_open.where(id: post_ids).where("quick_sell_expires_at > ?", Time.current)
+                            .where.not(dealer_id: current_dealer.id).order(:quick_sell_expires_at)
+      data = posts.map do |post|
+        origin = post.dealer&.dealer_location
+        mine = current_dealer.dealer_location
+        distance = if origin&.latitude.present? && mine&.latitude.present?
+          DealerLocation.distance_km(origin.latitude.to_f, origin.longitude.to_f, mine.latitude.to_f, mine.longitude.to_f).round(1)
+        end
+        qty = post.stock_quantity.to_i
+        {
+          id: post.id,
+          title: post.title,
+          modal_no: post.modal_no,
+          ad_hoc_color: post.ad_hoc_color,
+          quantity: qty,
+          price: post.price.to_f,
+          total_amount: (post.price.to_f * qty).round(2),
+          pincode: Array(post.pincodes).first,
+          distance_km: distance,
+          expires_at: post.quick_sell_expires_at,
+          seconds_left: [(post.quick_sell_expires_at - Time.current).ceil, 0].max,
+          seller_code: PLATFORM_SELLER_NAME
+        }
+      end
+      render json: { data: data }, status: :ok
+    end
+
+    # A dealer who got the Sell alert accepts it: they buy the whole stock and continue with the normal bulk-deal flow.
+    def accept_quick_sell
+      return render json: { error: "Only dealers can accept offers" }, status: :forbidden unless current_dealer
+
+      order = QuickSellService.claim!(
+        post_id: params[:id],
+        dealer: current_dealer,
+        latitude: params[:latitude],
+        longitude: params[:longitude]
+      )
+      render json: {
+        data: B2bOrderSerializer.render(order, base_url: request.base_url),
+        message: "You accepted this offer. Complete the payment to confirm your order."
+      }, status: :created
+    rescue QuickSellService::Error => e
+      render json: { error: e.message }, status: :unprocessable_entity
+    rescue StandardError => e
+      render_error(e)
+    end
+
+    # Every active model (variant) of the admin catalog, whether the dealer stocks it or not, for the
+    # "All products" list when linking a bulk deal. The price is the same B2B price shown everywhere else.
+    def catalog_variants
+      return render json: { error: "Only dealers can list bulk deals" }, status: :forbidden unless current_dealer
+
+      scope = ProductVariant.active.joins(product: :brand).merge(Product.active)
+                            .includes(product: [:brand, { media_attachments: :blob }])
+      if params[:search].present?
+        q = "%#{ActiveRecord::Base.sanitize_sql_like(params[:search].strip)}%"
+        scope = scope.where("products.name ILIKE :q OR product_variants.variant_sku ILIKE :q OR brands.name ILIKE :q", q: q)
+      end
+      scope = scope.order("products.name ASC", "product_variants.variant_sku ASC")
+
+      per_page = (params[:per_page] || 30).to_i.clamp(1, 100)
+      page = scope.page(params[:page]).per(per_page)
+      render json: {
+        data: page.map { |pv| catalog_variant_payload(pv) },
+        meta: { current_page: page.current_page, total_pages: page.total_pages, total_count: page.total_count }
+      }, status: :ok
+    end
+
+    # Several posts in one go (the "add-on" button). All are created together or none are, they share a
+    # batch_id, and the feed keeps them side by side once they are live.
+    MAX_BATCH_POSTS = 10
+
+    def batch
+      return render json: { error: "Only dealers can create posts" }, status: :forbidden unless current_dealer
+
+      entries = batch_entries
+      if entries.empty? || entries.size > MAX_BATCH_POSTS
+        return render json: { error: "Add between 1 and #{MAX_BATCH_POSTS} posts" }, status: :unprocessable_entity
+      end
+
+      anchor = nil
+      if params[:batch_with_post_id].present?
+        anchor = current_dealer.wholesaler_posts.bulk_deals.not_deleted.find_by(id: params[:batch_with_post_id])
+        return render json: { error: "Post not found" }, status: :not_found unless anchor
+      end
+
+      batch_id = anchor&.batch_id.presence || SecureRandom.uuid
+      start_position = anchor ? (current_dealer.wholesaler_posts.in_batch(batch_id).maximum(:batch_position).to_i + 1) : 0
+      created = []
+      errors = []
+
+      ActiveRecord::Base.transaction do
+        anchor&.update_columns(batch_id: batch_id) if anchor && anchor.batch_id.blank?
+        entries.each_with_index do |attrs, i|
+          label = entries.size > 1 ? "Post #{i + 1}: " : ""
+          if Array(attrs[:pincodes]).reject(&:blank?).empty?
+            errors << "#{label}At least one pincode required"
+            next
+          end
+
+          post = current_dealer.wholesaler_posts.new(attrs)
+          post.approve_status = "pending"
+          post.listing_edit = true
+          post.batch_id = batch_id
+          post.batch_position = start_position + i
+          link_error = product_link_error(post)
+          if link_error
+            errors << "#{label}#{link_error}"
+          elsif post.save
+            created << post
+          else
+            post.errors.full_messages.each { |m| errors << "#{label}#{m}" }
+          end
+        end
+        raise ActiveRecord::Rollback if errors.any?
+      end
+
+      return render json: { error: errors }, status: :unprocessable_entity if errors.any?
+
+      created.each { |post| WholesalerPostNotificationService.notify_created!(post) }
+      render json: {
+        data: created.map { |post| post_payload(post) },
+        message: created.size > 1 ? "#{created.size} posts submitted for admin review" : "Post submitted for admin review"
+      }, status: :created
+    end
+
     def pending
-      scope = WholesalerPost.includes(
+      scope = WholesalerPost.bulk_deals.includes(
         :media_attachments,
         dealer: :dealer_profile,
+        product_variant: { product: { media_attachments: :blob } },
         dealer_product: [
           { product: { media_attachments: :blob } },
           { product_variant: { product: { media_attachments: :blob } } }
@@ -177,7 +370,7 @@ module Api
         scope = scope.where(approve_status: params[:approve_status])
       end
 
-      scope = current_admin.accessible_wholesale_posts(scope)
+      scope = current_admin.accessible_wholesale_posts(scope).not_broadcasting
 
       if params[:min_rating].present? && params[:min_rating] != "all"
         scope = scope.where("wholesaler_posts.rating >= ?", params[:min_rating].to_f)
@@ -235,7 +428,7 @@ module Api
         return render json: { error: "Access denied" }, status: :forbidden
       end
 
-      post = WholesalerPost.find_by(id: params[:id])
+      post = WholesalerPost.bulk_deals.not_deleted.where.not(approve_status: %w[broadcasting sold]).find_by(id: params[:id])
       return render json: { error: "Not found" }, status: :not_found unless post
 
       post.update!(
@@ -257,7 +450,7 @@ module Api
         return render json: { error: "Access denied" }, status: :forbidden
       end
 
-      post = WholesalerPost.find_by(id: params[:id])
+      post = WholesalerPost.bulk_deals.not_deleted.where.not(approve_status: %w[broadcasting sold]).find_by(id: params[:id])
       return render json: { error: "Not found" }, status: :not_found unless post
 
       post.update!(
@@ -287,7 +480,12 @@ module Api
       post = WholesalerPost.find_by(id: params[:id])
       return render json: { error: "Post not found" }, status: :not_found unless post
       return render json: { error: "You can edit only your own post" }, status: :forbidden unless post.dealer_id == current_dealer.id
+      return render json: { error: "Use My Products to edit this product" }, status: :unprocessable_entity if post.distributor?
+      return render json: { error: "This post was deleted and cannot be edited" }, status: :unprocessable_entity if post.deleted?
+      return render json: { error: "This post is being offered to nearby dealers right now and cannot be edited." }, status: :unprocessable_entity if post.broadcasting?
+      return render json: { error: "This stock has been sold to another dealer and cannot be edited." }, status: :unprocessable_entity if post.approve_status == "sold"
       return render json: { error: "Invalid dealer product selection" }, status: :unprocessable_entity if invalid_dealer_product?(wholesaler_post_params[:dealer_product_id])
+      return render json: { error: "Invalid product selection" }, status: :unprocessable_entity if invalid_catalog_variant?(wholesaler_post_params[:product_variant_id], post)
 
       if params[:wholesaler_post].key?(:pincodes) && params[:wholesaler_post][:pincodes].blank?
         return render json: { error: "At least one pincode required" }, status: :unprocessable_entity
@@ -295,14 +493,17 @@ module Api
 
       was_expired = post.is_expired?
       post.assign_attributes(wholesaler_post_params)
+      post.product_variant_id = nil if post.dealer_product_id.present?
       post.listing_edit = true
+
       if was_expired
         post.reuploaded_at = Time.current
         post.approve_status = "pending"
         post.reviewed_at = nil
         post.reviewed_by_admin = nil
         post.rejection_reason = nil
-      elsif post.changed?
+      elsif (post.changed - %w[stock_quantity updated_at]).any? || params.dig(:wholesaler_post, :media).present?
+        # Stock-only edits keep the current approval; anything else goes back for review.
         post.approve_status = "pending"
         post.reviewed_at = nil
         post.reviewed_by_admin = nil
@@ -323,8 +524,14 @@ module Api
       post = WholesalerPost.find_by(id: params[:id])
       return render json: { error: "Post not found" }, status: :not_found unless post
       return render json: { error: "You can delete only your own post" }, status: :forbidden unless post.dealer_id == current_dealer.id
+      return render json: { error: "Use My Products to delete this product" }, status: :unprocessable_entity if post.distributor?
 
-      post.destroy
+      return render json: { error: "Post not found" }, status: :not_found if post.deleted?
+      return render json: { error: "This post is being offered to nearby dealers right now and cannot be deleted." }, status: :unprocessable_entity if post.broadcasting?
+
+      # Deleting only sets the status to "deleted": hidden from everyone else, never live again, and any
+      # orders already placed keep pointing at it.
+      post.mark_deleted!
       render json: { message: "Post deleted" }, status: :ok
     end
 
@@ -334,6 +541,7 @@ module Api
       post = WholesalerPost.find_by(id: params[:id])
       return render json: { error: "Post not found" }, status: :not_found unless post
       return render json: { error: "You can re-upload only your own post" }, status: :forbidden unless post.dealer_id == current_dealer.id
+      return render json: { error: "Distributor products never expire" }, status: :unprocessable_entity if post.distributor?
 
       unless post.can_reupload?
         return render json: { error: "This post cannot be re-uploaded. Only expired approved posts can be re-uploaded." }, status: :unprocessable_entity
@@ -405,7 +613,7 @@ module Api
         requested_radius = 5.0 if requested_radius <= 0
       end
       
-      if post.stock_quantity < qty
+      if post.stock_quantity.to_i < qty
         return render json: { error: "Insufficient stock available" }, status: :unprocessable_entity
       end
 
@@ -505,6 +713,8 @@ module Api
       unless admin_can_access_post?(post)
         return render json: { error: "Access denied for this post" }, status: :forbidden
       end
+      return render json: { error: "Distributor products are reviewed under Distributor Products" }, status: :unprocessable_entity if post.distributor?
+      return render json: { error: "This post was deleted and cannot be edited" }, status: :unprocessable_entity if post.deleted?
 
       if params[:wholesaler_post].key?(:pincodes) && params[:wholesaler_post][:pincodes].blank?
         return render json: { error: "At least one pincode required" }, status: :unprocessable_entity
@@ -530,17 +740,43 @@ module Api
     end
 
     def admin_wholesaler_post_params
-      params.require(:wholesaler_post).permit(:title, :body, :price, :stock_quantity, :min_order_quantity, :live_days, :modal_no, :hsn_code, :ad_hoc_color, :mf_year, pincodes: [])
+      params.require(:wholesaler_post).permit(:title, :body, :price, :stock_quantity, :min_order_quantity, :live_days, :modal_no, :hsn_code, :gst_enabled, :ad_hoc_color, :mf_year, pincodes: [])
     end
 
     def wholesaler_post_params
-      params.require(:wholesaler_post).permit(:title, :body, :price, :stock_quantity, :min_order_quantity, :live_days, :modal_no, :hsn_code, :dealer_product_id, :ad_hoc_color, :mf_year, media: [], pincodes: [])
+      params.require(:wholesaler_post).permit(:title, :body, :price, :stock_quantity, :min_order_quantity, :live_days, :modal_no, :hsn_code, :gst_enabled, :dealer_product_id, :product_variant_id, :ad_hoc_color, :mf_year, media: [], pincodes: [])
+    end
+
+    # Order of the feed. Posts created together (same batch_id) stay side by side: the whole group takes the
+    # rank of its best post, and inside a group the posts keep the order the dealer added them in.
+    def feed_group_order(primary)
+      group = "COALESCE(wholesaler_posts.batch_id, 'p' || wholesaler_posts.id::text)"
+      newest = "MAX(wholesaler_posts.created_at) OVER (PARTITION BY #{group}) DESC"
+      lead = primary == :rating ? [Arel.sql("MAX(COALESCE(wholesaler_posts.rating, 0)) OVER (PARTITION BY #{group}) DESC")] : []
+      lead + [Arel.sql(newest), Arel.sql(group), Arel.sql("wholesaler_posts.batch_position ASC"), Arel.sql("wholesaler_posts.id ASC")]
+    end
+
+    # Only active catalog models that are still sellable can be linked to a post. An unchanged link on an
+    # existing post stays valid even if the model was switched off later.
+    def invalid_catalog_variant?(variant_id, post = nil)
+      return false if variant_id.blank?
+      return false if post && post.product_variant_id.to_s == variant_id.to_s
+
+      !ProductVariant.active.joins(:product).merge(Product.active).exists?(id: variant_id)
+    end
+
+    def product_link_error(post)
+      return "Invalid dealer product selection" if invalid_dealer_product?(post.dealer_product_id)
+      return "Invalid product selection" if invalid_catalog_variant?(post.product_variant_id)
+
+      post.product_variant_id = nil if post.dealer_product_id.present?
+      nil
     end
 
     def invalid_dealer_product?(dealer_product_id)
       return false if dealer_product_id.blank?
 
-      current_dealer.dealer_products.for_b2b.find_by(id: dealer_product_id).blank?
+      current_dealer.dealer_products.not_deleted.for_b2b.find_by(id: dealer_product_id).blank?
     end
 
     def current_dealer_rating_for(post)
@@ -569,6 +805,8 @@ module Api
         live_duration_label: post.live_duration_label,
         modal_no: post.modal_no,
         hsn_code: post.effective_hsn_code,
+        gst_enabled: post.gst_enabled,
+        kind: post.kind,
         ad_hoc_color: post.ad_hoc_color,
         mf_year: post.mf_year,
         rating: post.rating.to_f,
@@ -584,6 +822,8 @@ module Api
         can_reupload: post.can_reupload?,
         dealer_id: (is_admin || is_owner) ? post.dealer_id : nil,
         dealer_product_id: post.dealer_product_id,
+        product_variant_id: (is_admin || is_owner) ? post.product_variant_id : nil,
+        batch_id: post.batch_id,
         dealer_name: is_admin ? dealer_display_name(dealer) : PLATFORM_SELLER_NAME,
         dealer: dealer && (if is_admin
           {
@@ -611,6 +851,41 @@ module Api
         media: post.display_media_attachments.map { |file| attachment_payload(file) }.compact,
         created_at: post.created_at,
         reuploaded_at: post.reuploaded_at
+      }
+    end
+
+    # posts[0][title], posts[1][title] ... (or an array) -> permitted attribute sets, in the order sent.
+    def batch_entries
+      raw = params[:posts]
+      list =
+        case raw
+        when ActionController::Parameters then raw.to_unsafe_h.sort_by { |k, _| k.to_s.to_i }.map(&:last)
+        when Array then raw.map { |e| e.respond_to?(:to_unsafe_h) ? e.to_unsafe_h : e }
+        else []
+        end
+      list.select { |h| h.is_a?(Hash) }.map do |h|
+        ActionController::Parameters.new(h).permit(:title, :body, :price, :stock_quantity, :min_order_quantity, :live_days, :modal_no, :hsn_code, :gst_enabled, :dealer_product_id, :product_variant_id, :ad_hoc_color, :mf_year, media: [], pincodes: [])
+      end
+    end
+
+    def catalog_variant_payload(variant)
+      product = variant.product
+      attrs = begin
+        parsed = variant.variant_attributes.is_a?(String) ? JSON.parse(variant.variant_attributes.presence || "{}") : variant.variant_attributes
+        parsed.is_a?(Hash) ? parsed.values.map(&:to_s).reject(&:blank?).join(" / ") : nil
+      rescue JSON::ParserError
+        nil
+      end
+      {
+        id: variant.id,
+        product_id: product.id,
+        product_name: product.name,
+        brand_name: product.brand&.name,
+        variant_sku: variant.variant_sku,
+        variant_label: attrs.presence,
+        hsn_code: variant.effective_hsn_code,
+        price: variant.dealer_selling_price.to_f,
+        media: variant.display_media_attachments.first(3).map { |file| attachment_payload(file) }.compact
       }
     end
 

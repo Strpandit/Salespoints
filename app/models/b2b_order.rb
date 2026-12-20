@@ -3,6 +3,10 @@ class B2bOrder < ApplicationRecord
   belongs_to :seller_dealer, class_name: "Dealer", optional: true
   belongs_to :buyer_payment_attempt, class_name: "PaymentAttempt", optional: true
   belongs_to :source, polymorphic: true, optional: true
+
+  # A "Sell" offer that a dealer accepted but never paid for (order expired, cancelled or rejected) goes back to the
+  # seller as an expired post, which they can re-upload for review.
+  after_commit :expire_quick_sell_post, on: :update, if: -> { source_type == "WholesalerPost" && (saved_change_to_status? || saved_change_to_request_status?) }
   has_many :notifications, as: :notifiable, dependent: :destroy
   has_many :b2b_order_items, dependent: :destroy
   has_many :b2b_order_offers, dependent: :destroy
@@ -49,6 +53,20 @@ class B2bOrder < ApplicationRecord
     else
       b2b_order_items.where.not(wholesaler_post_id: nil).pick(:wholesaler_post_id)
     end
+  end
+
+  # A buyer-quoted order carries the buyer's own per-unit price (between the dealer cost and the listed
+  # selling price) instead of the listed selling price.
+  def quote_active?
+    quoted_unit_price.present? && quote_sell_price.present? && quote_base_price.present?
+  end
+
+  def quote_can_increase?
+    quote_active? && pending_request? && !expired? && quoted_unit_price < quote_sell_price
+  end
+
+  def quote_unit_price_override
+    quote_active? ? quoted_unit_price : nil
   end
 
   def accepted?
@@ -217,7 +235,7 @@ class B2bOrder < ApplicationRecord
     b2b_order_items.accepted_items.find_each do |item|
       if item.wholesaler_post_id.present?
         wholesaler_post = WholesalerPost.lock.find_by(id: item.wholesaler_post_id)
-        wholesaler_post&.update!(stock_quantity: wholesaler_post.stock_quantity.to_i + item.quantity.to_i)
+        wholesaler_post&.release_stock!(item.quantity)
       elsif item.dealer_product_id.present?
         DealerProduct.lock.find_by(id: item.dealer_product_id)&.restore_stock!(item.product_variant_color_id, item.quantity)
       end
@@ -234,7 +252,8 @@ class B2bOrder < ApplicationRecord
       pricing = Pricing::PriceCalculator.new(
         variant: item.product_variant,
         quantity: item.quantity,
-        user_type: :dealer
+        user_type: :dealer,
+        unit_price_override: quote_unit_price_override
       ).call
 
       subtotal += pricing[:subtotal]
@@ -301,4 +320,14 @@ class B2bOrder < ApplicationRecord
       "SPINB2B#{date_prefix}#{serial.to_s.rjust(4, '0')}"
     end
   end
+
+  private
+
+  def expire_quick_sell_post
+    dead = status == "cancelled" || %w[rejected_request expired_request cancelled_request].include?(request_status)
+    QuickSellService.expire_post_for!(self) if dead
+  rescue StandardError => e
+    Rails.logger.error("[B2bOrder] could not expire the Sell post for order #{id}: #{e.message}")
+  end
+
 end

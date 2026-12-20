@@ -5,6 +5,7 @@ module Api
     before_action :require_admin!, only: [ :pending, :approve, :reject ]
     before_action :require_offer_review_permission!, only: [ :pending, :approve, :reject ]
     before_action :set_offer, only: [ :show, :update, :destroy, :toggle_active, :approve, :reject, :check_pincode, :buy, :reupload ]
+    before_action :block_deleted_offer!, only: [ :update, :destroy, :toggle_active, :approve, :reject, :check_pincode, :buy, :reupload ]
 
     # GET /api/dealer_offers
     def index
@@ -14,7 +15,8 @@ module Api
         if current_admin.present?
           admin_index_scope(offers)
         elsif current_dealer.present?
-          offers.where(dealer_id: current_dealer.id)
+          own = offers.where(dealer_id: current_dealer.id)
+          params[:status] == "deleted" || params[:approve_status] == "deleted" ? own.where(approve_status: "deleted") : own.not_deleted
         else
           public_index_scope(offers)
         end
@@ -43,7 +45,7 @@ module Api
     def create
       return render json: { error: "Only dealers can create offers" }, status: :forbidden unless current_dealer
 
-      dealer_product = current_dealer.dealer_products.for_b2c.find_by(id: params.dig(:dealer_offer, :dealer_product_id))
+      dealer_product = current_dealer.dealer_products.not_deleted.for_b2c.find_by(id: params.dig(:dealer_offer, :dealer_product_id))
       return render json: { error: "Select one of your B2C products for this offer" }, status: :unprocessable_entity unless dealer_product
 
       if params.dig(:dealer_offer, :pincodes).blank?
@@ -82,7 +84,7 @@ module Api
       return render json: { error: "You can edit only your own offer" }, status: :forbidden unless owner?(@offer)
 
       if params[:dealer_offer].key?(:dealer_product_id) && params[:dealer_offer][:dealer_product_id].present?
-        dealer_product = current_dealer.dealer_products.for_b2c.find_by(id: params[:dealer_offer][:dealer_product_id])
+        dealer_product = current_dealer.dealer_products.not_deleted.for_b2c.find_by(id: params[:dealer_offer][:dealer_product_id])
         return render json: { error: "Invalid product selection" }, status: :unprocessable_entity unless dealer_product
         assign_catalog_fields(@offer, dealer_product)
       end
@@ -112,7 +114,8 @@ module Api
       return render json: { error: "Only dealers can delete offers" }, status: :forbidden unless current_dealer
       return render json: { error: "You can delete only your own offer" }, status: :forbidden unless owner?(@offer)
 
-      @offer.destroy
+      # Delete only sets the status to "deleted": hidden from everyone, never live again; orders stay linked.
+      @offer.mark_deleted!
       render json: { message: "Offer deleted" }, status: :ok
     end
 
@@ -157,6 +160,7 @@ module Api
     def pending
       offers = current_admin.accessible_dealer_offers(base_includes)
       offers = offers.where(approve_status: params[:status]) if params[:status].present? && params[:status] != "all"
+      offers = offers.not_deleted unless params[:status] == "deleted"
       offers = offers.by_pincode(params[:pincode].to_s.strip) if params[:pincode].present?
       offers = apply_common_filters(offers)
       offers = apply_sort(offers)
@@ -295,6 +299,10 @@ module Api
       DealerOffer.includes(:media_attachments, :product, :product_variant, dealer: :dealer_profile)
     end
 
+    def block_deleted_offer!
+      render json: { error: "This offer has been deleted" }, status: :unprocessable_entity if @offer&.deleted?
+    end
+
     def owner?(offer)
       current_dealer.present? && offer.dealer_id == current_dealer.id
     end
@@ -312,7 +320,11 @@ module Api
 
       scope = current_admin.accessible_dealer_offers(offers)
       scope = scope.where(dealer_id: params[:dealer_id]) if params[:dealer_id].present? && params[:dealer_id] != "all"
-      scope = scope.where(approve_status: params[:approve_status]) if params[:approve_status].present? && params[:approve_status] != "all"
+      if params[:approve_status].present? && params[:approve_status] != "all"
+        scope = scope.where(approve_status: params[:approve_status])
+      else
+        scope = scope.not_deleted
+      end
       scope
     end
 

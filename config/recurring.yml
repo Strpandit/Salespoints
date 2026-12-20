@@ -8,6 +8,11 @@ production:
     queue: cleanup
     schedule: every minute
 
+  quick_sell_sweep:
+    class: QuickSellExpiryJob
+    queue: broadcast
+    schedule: every minute
+
   cleanup_stuck_payment_attempts:
     class: CleanupStuckPaymentAttemptsJob
     queue: cleanup

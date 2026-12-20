@@ -69,6 +69,15 @@ class Dealer < ApplicationRecord
                     allow_blank: true, if: :will_save_change_to_phone?
   validate { errors.add(:phone, "must be a 10-digit number") if @phone_input_invalid }
 
+  # Business category is a multi-select stored as JSON (array, or a plain string on old rows).
+  def distributor?
+    types = dealer_profile&.business_type
+    types = JSON.parse(types) if types.is_a?(String) && types.strip.start_with?("[")
+    Array(types).map { |t| t.to_s.downcase }.include?("distributor")
+  rescue JSON::ParserError
+    false
+  end
+
   def full_name
     [first_name, last_name].compact.join(" ")
   end

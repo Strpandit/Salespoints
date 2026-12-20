@@ -235,6 +235,7 @@ Rails.application.routes.draw do
         post :accept
         post :reject
         post :cancel
+        post :increase_quote
         patch :update_status
         get :download_invoice
       end
@@ -253,6 +254,10 @@ Rails.application.routes.draw do
     resources :wholesaler_posts do
       collection do
         get :pending
+        get :catalog_variants
+        post :batch
+        post :quick_sell
+        get :open_quick_sells
       end
 
       member do
@@ -262,9 +267,26 @@ Rails.application.routes.draw do
         post :reupload
         post :buy
         post :rate
+        post :accept_quick_sell
       end
     end
 
+
+    # Distributor "My Products" (dealers registered as Distributor), B2B marketplace tab and admin review
+    get "product_history/:kind/:id", to: "product_history#show"
+    resources :distributor_products, only: [:index, :show, :create, :update, :destroy] do
+      collection do
+        get :marketplace
+        get :admin
+      end
+
+      member do
+        patch :publish
+        patch :unpublish
+        patch :suspend
+        patch :restore
+      end
+    end
 
     # Dealer coupons
     resources :coupons

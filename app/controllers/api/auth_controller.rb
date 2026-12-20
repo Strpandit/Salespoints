@@ -6,7 +6,7 @@ module Api
     # (WhatsApp cost) and bulk guessing from one source.
     rate_limit to: 20, within: 10.minutes, only: :send_otp, name: "otp-send", by: -> { client_ip },
                with: -> { render json: { error: "Too many OTP requests. Please try again later." }, status: :too_many_requests }
-    rate_limit to: 30, within: 10.minutes, only: :verify_otp, name: "otp-verify", by: -> { client_ip },
+    rate_limit to: 5, within: 10.minutes, only: :verify_otp, name: "otp-verify", by: -> { client_ip },
                with: -> { render json: { error: "Too many attempts. Please try again later." }, status: :too_many_requests }
 
     OTP_SCOPE = "customer_login".freeze

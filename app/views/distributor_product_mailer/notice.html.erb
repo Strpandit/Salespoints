@@ -1,0 +1,19 @@
+<%= mailer_banner(title: @headline, subtitle: "SalesPoints Marketplace", badge: "Distributor Products", theme: @theme) %>
+<%= mailer_body_open %>
+  <p style="margin: 0 0 20px 0; font-size: 14px; line-height: 1.6; color: #334155;">
+    <%= @body_text %>
+  </p>
+
+  <%= mailer_info_table([
+    ["Product", @post.title],
+    ["Price", @post.price.present? ? "₹#{@post.price.to_f.round(2)}" : "N/A"],
+    ["Stock Quantity", @post.stock_quantity],
+    ["GST", @post.gst_enabled? ? "18% (included in price)" : "Not charged"]
+  ]) %>
+
+  <% if @post.rejection_reason.present? && @post.approve_status == "suspended" %>
+    <%= mailer_notice(@post.rejection_reason, theme: :danger, title: "Admin note:") %>
+  <% end %>
+
+  <%= mailer_button(url: @cta_url, text: @cta_text, theme: @theme) %>
+<%= mailer_body_close %>

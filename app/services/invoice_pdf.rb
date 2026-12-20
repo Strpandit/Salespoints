@@ -328,20 +328,28 @@ class InvoicePdf
     seller_state_code == buyer_state_code ? "CGST_SGST" : "IGST"
   end
 
+  # A bulk deal (WholesalerPost) can be sold without GST; its order then carries tax_amount 0,
+  # and the invoice must not add 18% on top of that price.
+  def gst_applicable?
+    return true unless @order.is_a?(B2bOrder) && @order.source_type == "WholesalerPost"
+
+    @order.tax_amount.to_d.positive?
+  end
+
   def igst_rate
-    tax_type == "IGST" ? 18.0 : 0.0
+    gst_applicable? && tax_type == "IGST" ? 18.0 : 0.0
   end
 
   def cgst_rate
-    tax_type == "CGST_SGST" ? 9.0 : 0.0
+    gst_applicable? && tax_type == "CGST_SGST" ? 9.0 : 0.0
   end
 
   def sgst_rate
-    tax_type == "CGST_SGST" ? 9.0 : 0.0
+    gst_applicable? && tax_type == "CGST_SGST" ? 9.0 : 0.0
   end
 
   def igst_amount
-    if tax_type == "IGST"
+    if gst_applicable? && tax_type == "IGST"
       (taxable_value * igst_rate / 100).round(2)
     else
       0.0
@@ -416,7 +424,7 @@ class InvoicePdf
     <b>Bill To</b>
     #{buyer_name}
 
-    #{billing_address_str.to_s}
+    #{billing_address_str}
 
     Phone: #{buyer_phone}
     State: #{buyer_state_code} #{buyer_state}
@@ -427,7 +435,7 @@ class InvoicePdf
     <b>Ship To</b>
     #{buyer_name}
 
-    #{shipping_address_str.to_s}
+    #{shipping_address_str}
 
     Phone: #{buyer_phone}
     TEXT

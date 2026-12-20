@@ -2,7 +2,7 @@ class B2bDirectOrderService
   COD_LIMIT = PaymentLimits::COD_LIMIT
   INITIAL_RADIUS = 10
 
-  def initialize(buyer:, product_id:, product_variant_id:, product_variant_color_id: nil, quantity:, payment_method: nil, payment_status: "pending", buyer_payment_attempt: nil, pincode: nil, delivery_address: nil, use_business_address: true)
+  def initialize(buyer:, product_id:, product_variant_id:, product_variant_color_id: nil, quantity:, payment_method: nil, payment_status: "pending", buyer_payment_attempt: nil, pincode: nil, delivery_address: nil, use_business_address: true, quoted_price: nil)
     @buyer = buyer
     @product_id = product_id
     @product_variant_id = product_variant_id
@@ -14,6 +14,7 @@ class B2bDirectOrderService
     @pincode = pincode.to_s.strip.presence
     @delivery_address = delivery_address
     @use_business_address = use_business_address
+    @quoted_price = quoted_price
   end
 
   def call
@@ -25,7 +26,9 @@ class B2bDirectOrderService
     variant = ProductVariant.find_by(id: @product_variant_id)
     raise StandardError, "Product variant not found" unless variant
 
-    pricing = calculate_pricing(variant)
+    listed_pricing = calculate_pricing(variant)
+    quote = resolve_quote(variant, listed_pricing[:unit_price])
+    pricing = quote ? calculate_pricing(variant, unit_price_override: quote[:price]) : listed_pricing
     if @payment_method.present? && @payment_method == "cod"
       check_cod_limit(pricing[:total])
     end
@@ -55,6 +58,12 @@ class B2bDirectOrderService
         is_direct_buy: false,
         source_type: "b2b",
         source_id: @product_id,
+        open_sourcing: true,
+        quoted_unit_price: quote&.dig(:price),
+        quote_base_price: quote&.dig(:base),
+        quote_sell_price: quote&.dig(:sell),
+        quote_round: quote ? 1 : 0,
+        quote_updated_at: quote ? Time.current : nil,
         shipping_address: @delivery_address.present? ? @delivery_address.attributes.slice("name", "address_line1", "address_line2", "city", "state", "country", "postal_code", "phone") : {}
       )
 
@@ -133,12 +142,38 @@ class B2bDirectOrderService
     @pincode
   end
 
-  def calculate_pricing(variant)
+  def calculate_pricing(variant, unit_price_override: nil)
     Pricing::PriceCalculator.new(
       variant: variant,
       quantity: @quantity,
-      user_type: :dealer
+      user_type: :dealer,
+      unit_price_override: unit_price_override
     ).call
+  end
+
+  # The buyer may quote their own per-unit price anywhere between the dealer cost (base) and the listed
+  # selling price (sell). Returns nil when no quote applies (the buyer simply pays the listed price).
+  def resolve_quote(variant, sell_price)
+    return nil if @quoted_price.to_s.strip.blank?
+
+    price = begin
+      BigDecimal(@quoted_price.to_s.strip).round(2)
+    rescue ArgumentError, TypeError
+      raise StandardError, "Please enter a valid price."
+    end
+    raise StandardError, "Your price must be greater than zero." unless price.positive?
+
+    sell = sell_price.to_d.round(2)
+    base = variant.dealer_price.to_d.round(2)
+    return nil if price == sell
+
+    unless base.positive? && base < sell
+      raise StandardError, "Price negotiation is not available for this product. Please buy at the listed price."
+    end
+    raise StandardError, "Your price cannot be lower than ₹#{format('%.2f', base)}." if price < base
+    raise StandardError, "Your price cannot be higher than the listed price of ₹#{format('%.2f', sell)}." if price > sell
+
+    { price: price, base: base, sell: sell }
   end
 
   def check_cod_limit(total)

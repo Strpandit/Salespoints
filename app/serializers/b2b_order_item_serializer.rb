@@ -5,7 +5,7 @@ class B2bOrderItemSerializer < ApplicationSerializer
 
   def image_url
     blob = if object.wholesaler_post_id.present?
-             object.wholesaler_post&.media&.first&.blob
+             object.wholesaler_post&.primary_media_blob
            elsif object.dealer_product_id.present?
              dp = object.dealer_product
              dp&.media&.first&.blob || dp&.product_variant&.media&.first&.blob || dp&.product&.media&.first&.blob
@@ -25,13 +25,25 @@ class B2bOrderItemSerializer < ApplicationSerializer
       @pricing ||= Pricing::PriceCalculator.new(
         variant: object.product_variant,
         quantity: object.quantity,
-        user_type: :dealer
+        user_type: :dealer,
+        unit_price_override: object.b2b_order&.quote_unit_price_override
       ).call
+    elsif object.wholesaler_post&.gst_enabled?
+      # Bulk deal with GST: the listed price already includes 18% GST.
+      total = object.total_price.to_f
+      gst = (total * 18.0 / 118.0).round(2)
+      {
+        unit_price: object.unit_price.to_f,
+        taxable_amount: (total - gst).round(2),
+        gst_percentage: 18.0,
+        gst_amount: gst,
+        total: total
+      }
     else
       {
         unit_price: object.unit_price.to_f,
         taxable_amount: object.unit_price.to_f * object.quantity,
-        gst_percentage: 18.0,
+        gst_percentage: 0.0,
         gst_amount: 0,
         total: object.total_price.to_f
       }
@@ -75,7 +87,9 @@ class B2bOrderItemSerializer < ApplicationSerializer
   def assigned_dealer_name
     return object.dealer_product&.dealer&.dealer_code if object.dealer_product_id.present?
     return object.wholesaler_post&.dealer&.dealer_code if object.wholesaler_post_id.present?
-    
+    # Accepted without an inventory link (open sourcing): the seller is the order's seller.
+    return object.b2b_order&.seller_dealer&.dealer_code if object.accepted?
+
     nil
   end
 
@@ -84,9 +98,10 @@ class B2bOrderItemSerializer < ApplicationSerializer
       return object.wholesaler_post&.media&.map { |file| file_payload(file) } || []
     end
 
-    return [] unless object.dealer_product
+    source = object.dealer_product || object.product_variant
+    return [] unless source
 
-    object.dealer_product.display_media_attachments.map { |file| file_payload(file) }
+    source.display_media_attachments.map { |file| file_payload(file) }
   end
 
   def product_media

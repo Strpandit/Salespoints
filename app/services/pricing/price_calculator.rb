@@ -2,12 +2,13 @@ module Pricing
   class PriceCalculator
     attr_reader :variant, :product, :quantity, :user_type, :discount_amount
 
-    def initialize(variant:, quantity: 1, user_type: :dealer, discount_amount: 0)
+    def initialize(variant:, quantity: 1, user_type: :dealer, discount_amount: 0, unit_price_override: nil)
       @variant = variant
       @product = variant.product
       @quantity = quantity.to_i.positive? ? quantity.to_i : 1
       @user_type = user_type.to_sym
       @discount_amount = discount_amount.to_d
+      @unit_price_override = unit_price_override.presence&.to_d
     end
 
     def call
@@ -26,6 +27,8 @@ module Pricing
     private
 
     def unit_price
+      return @unit_price_override if @unit_price_override&.positive?
+
       @unit_price ||= begin
         price =
           if user_type == :dealer

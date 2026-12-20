@@ -96,6 +96,11 @@ class ReturnRequestTransitionService
     end
   end
 
+  # Open-sourcing orders accepted without stock never touched the seller's inventory, so returns must not either.
+  def open_sourced_without_stock?(request)
+    request.requestable.try(:open_sourcing)
+  end
+
   def release_replacement_inventory!(request)
     request_items(request.requestable).find_each do |item|
       dealer_product_id = item.try(:dealer_product_id)
@@ -106,8 +111,8 @@ class ReturnRequestTransitionService
         DealerProduct.lock.find_by(id: dealer_product_id)&.restore_stock!(nil, item.quantity)
       elsif wholesaler_post_id.present?
         post = WholesalerPost.lock.find_by(id: wholesaler_post_id)
-        post&.update!(stock_quantity: post.stock_quantity.to_i + item.quantity.to_i)
-      elsif product_variant_id.present?
+        post&.release_stock!(item.quantity)
+      elsif product_variant_id.present? && !open_sourced_without_stock?(request)
         seller = request.requestable.try(:seller_dealer)
         dp = seller&.dealer_products&.lock&.find_by(product_variant_id: product_variant_id)
         dp&.restore_stock!(nil, item.quantity)
@@ -134,14 +139,9 @@ class ReturnRequestTransitionService
       elsif wholesaler_post_id.present?
         post = WholesalerPost.lock.find_by(id: wholesaler_post_id)
         if post.present?
-          if post.stock_quantity.to_i < item.quantity.to_i
-            raise StandardError, "Insufficient stock for replacement"
-          end
-          post.update!(
-            stock_quantity: [post.stock_quantity.to_i - item.quantity.to_i, 0].max
-          )
+          post.reserve_stock!(item.quantity)
         end
-      elsif product_variant_id.present?
+      elsif product_variant_id.present? && !open_sourced_without_stock?(request)
         seller = request.requestable.try(:seller_dealer)
         if seller.present?
           dp = seller.dealer_products.lock.find_by(product_variant_id: product_variant_id)
