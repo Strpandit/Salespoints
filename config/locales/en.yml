@@ -29,3 +29,20 @@
 
 en:
   hello: "Hello world"
+  activerecord:
+    attributes:
+      product:
+        price: "B2C MRP"
+        selling_price: "B2C Base Price"
+        dealer_price: "B2B Base Price"
+        dealer_selling_price: "B2B MRP"
+      product_variant:
+        price: "B2C MRP"
+        selling_price: "B2C Base Price"
+        dealer_price: "B2B Base Price"
+        dealer_selling_price: "B2B MRP"
+      product/product_variants:
+        price: "B2C MRP"
+        selling_price: "B2C Base Price"
+        dealer_price: "B2B Base Price"
+        dealer_selling_price: "B2B MRP"

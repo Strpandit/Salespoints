@@ -1,7 +1,9 @@
 module Api
   class OrdersController < ApplicationController
+    include IdempotentRequest
     before_action :require_buyer!, only: [:buy_now, :download_invoice, :cancel]
     before_action :authorize_admin_orders_access!, only: [:index, :show, :update, :refund, :release_settlement]
+    around_action :ensure_idempotent, only: :buy_now
 
     SERIALIZER_PRELOADS = [
       :buyer, :seller_dealer,

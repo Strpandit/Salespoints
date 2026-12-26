@@ -1,5 +1,6 @@
 class ProductVariant < ApplicationRecord
   include PositivePriceValidation
+  include MrpAboveBasePriceValidation
 
   belongs_to :product
 
@@ -50,12 +51,11 @@ class ProductVariant < ApplicationRecord
   end
 
   def calculate_discount_percentage(user_type = :account)
-    original_price, selling_price_value =
-      if user_type.to_sym == :dealer
-        [dealer_price, dealer_selling_price]
-      else
-        [price, selling_price]
-      end
+    # A B2B buyer pays the B2B MRP (dealer_selling_price), so there is no discount off it. dealer_price is the
+    # lower B2B Base Price (the floor of a price offer), never a struck-through "original" price.
+    return 0 if user_type.to_sym == :dealer
+
+    original_price, selling_price_value = [price, selling_price]
 
     return 0 if original_price.blank? ||
                 selling_price_value.blank? ||

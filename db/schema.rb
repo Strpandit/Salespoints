@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.0].define(version: 2026_12_20_000004) do
+ActiveRecord::Schema[8.0].define(version: 2026_12_25_000002) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -232,6 +232,7 @@ ActiveRecord::Schema[8.0].define(version: 2026_12_20_000004) do
     t.index ["reject_token"], name: "index_b2b_order_offers_on_reject_token", unique: true
     t.index ["shipped_token"], name: "index_b2b_order_offers_on_shipped_token", unique: true
     t.index ["status"], name: "index_b2b_order_offers_on_status"
+    t.index ["whatsapp_message_id"], name: "index_b2b_order_offers_on_whatsapp_message_id"
     t.index ["whatsapp_status"], name: "index_b2b_order_offers_on_whatsapp_status"
   end
 
@@ -722,6 +723,18 @@ ActiveRecord::Schema[8.0].define(version: 2026_12_20_000004) do
     t.index ["is_active", "position"], name: "index_hero_slides_on_is_active_and_position"
   end
 
+  create_table "idempotency_keys", force: :cascade do |t|
+    t.string "owner", null: false
+    t.string "endpoint", null: false
+    t.string "key", null: false
+    t.integer "response_status"
+    t.text "response_body"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["created_at"], name: "index_idempotency_keys_on_created_at"
+    t.index ["owner", "endpoint", "key"], name: "index_idempotency_keys_on_owner_and_endpoint_and_key", unique: true
+  end
+
   create_table "notifications", force: :cascade do |t|
     t.string "receiver_type", null: false
     t.bigint "receiver_id", null: false
@@ -810,6 +823,7 @@ ActiveRecord::Schema[8.0].define(version: 2026_12_20_000004) do
     t.index ["reject_token"], name: "index_order_offers_on_reject_token", unique: true
     t.index ["shipped_token"], name: "index_order_offers_on_shipped_token", unique: true
     t.index ["status"], name: "index_order_offers_on_status"
+    t.index ["whatsapp_message_id"], name: "index_order_offers_on_whatsapp_message_id"
     t.index ["whatsapp_status"], name: "index_order_offers_on_whatsapp_status"
   end
 
@@ -870,6 +884,7 @@ ActiveRecord::Schema[8.0].define(version: 2026_12_20_000004) do
     t.index ["invoice_number"], name: "index_orders_on_invoice_number", unique: true
     t.index ["order_number"], name: "index_orders_on_order_number", unique: true
     t.index ["payment_reference"], name: "index_orders_on_payment_reference"
+    t.index ["payment_session_id"], name: "index_orders_on_payment_session_id"
     t.index ["refund_status"], name: "index_orders_on_refund_status"
     t.index ["seller_dealer_id", "created_at"], name: "idx_orders_on_seller_dealer_and_created_at"
     t.index ["settlement_due_at"], name: "index_orders_on_settlement_due_at"
@@ -1352,9 +1367,9 @@ ActiveRecord::Schema[8.0].define(version: 2026_12_20_000004) do
     t.index ["dealer_id"], name: "index_wholesaler_posts_on_dealer_id"
     t.index ["dealer_product_id"], name: "index_wholesaler_posts_on_dealer_product_id"
     t.index ["kind", "approve_status"], name: "index_wholesaler_posts_on_kind_and_approve_status"
-    t.index ["quick_sell_expires_at"], name: "index_wholesaler_posts_on_open_quick_sell", where: "((approve_status)::text = 'broadcasting'::text)"
     t.index ["pincodes"], name: "index_wholesaler_posts_on_pincodes", using: :gin
     t.index ["product_variant_id"], name: "index_wholesaler_posts_on_product_variant_id"
+    t.index ["quick_sell_expires_at"], name: "index_wholesaler_posts_on_open_quick_sell", where: "((approve_status)::text = 'broadcasting'::text)"
     t.index ["reviewed_by_admin_id"], name: "index_wholesaler_posts_on_reviewed_by_admin_id"
     t.index ["slug"], name: "index_wholesaler_posts_on_slug", unique: true
   end

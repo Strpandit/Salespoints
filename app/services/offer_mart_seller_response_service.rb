@@ -4,7 +4,8 @@ class OfferMartSellerResponseService
   REASON = "Rejected by the seller".freeze
   NOTICE_REASON = "rejected by seller".freeze
 
-  def initialize(order:, dealer:, reason: nil)
+  def initialize(order:, dealer:, reason: nil, ignored: false)
+    @ignored = ignored
     @order = order
     @dealer = dealer
     @reason = reason.to_s.strip.presence
@@ -21,10 +22,13 @@ class OfferMartSellerResponseService
   end
 
   def reject!
-    reason, reason_error = RejectReasonValidator.validate(@reason)
-    raise NotAllowed, reason_error if reason_error
+    note = REASON
+    unless @ignored
+      reason, reason_error = RejectReasonValidator.validate(@reason)
+      raise NotAllowed, reason_error if reason_error
 
-    note = "#{REASON}: #{reason}"
+      note = "#{REASON}: #{reason}"
+    end
 
     @order.with_lock do
       ensure_own_offer_order!

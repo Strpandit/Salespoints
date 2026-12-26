@@ -16,7 +16,7 @@ services:
     environment:
       POSTGRES_DB: ${DB_NAME:-salespoint_prod}
       POSTGRES_USER: ${DB_USERNAME:-salespoints}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-Salespoints@9261}
+      POSTGRES_PASSWORD: &db_password ${DB_PASSWORD:-Salespoints@9261}
       PGDATA: /var/lib/postgresql/data/pgdata
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -169,6 +169,35 @@ services:
       - certbot_www:/var/www/certbot
       - certbot_conf:/etc/letsencrypt
     entrypoint: ["certbot"]
+
+  # Daily database dump into ./backups on the server, kept for 7 days. Copy that folder off the server too:
+  # a dump on the same disk does not survive losing the disk.
+  backup:
+    image: postgres:16-alpine
+    container_name: salespoints_backup
+    restart: unless-stopped
+    environment:
+      PGHOST: postgres
+      PGUSER: ${DB_USERNAME:-salespoints}
+      PGDATABASE: ${DB_NAME:-salespoint_prod}
+      PGPASSWORD: *db_password
+    volumes:
+      - ./backups:/backups
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          file="/backups/db-$$(date +%F).dump"
+          if pg_dump -Fc -f "$$file.tmp"; then mv "$$file.tmp" "$$file"; echo "backup written: $$file"; else echo "backup FAILED"; rm -f "$$file.tmp"; fi
+          find /backups -name 'db-*.dump' -mtime +7 -delete
+          sleep 86400
+        done
+    depends_on:
+      postgres:
+        condition: service_healthy
+    mem_limit: 256m
+    networks:
+      - salespoints_net
 
 volumes:
   app_cache:

@@ -96,35 +96,30 @@ class B2bDirectOrderService
 
   def validate!
     raise StandardError, "Product variant is required" if @product_variant_id.blank?
-    raise StandardError, "Delivery pincode is required" if order_pincode.blank?
   end
 
   def resolve_delivery_coordinates!
-
     if @delivery_address.present?
-      return {
-        latitude: @delivery_address.latitude,
-        longitude: @delivery_address.longitude
-      }
+      latitude = @delivery_address.latitude.to_f
+      longitude = @delivery_address.longitude.to_f
+      return { latitude: latitude, longitude: longitude } unless latitude.zero? || longitude.zero?
+
+      return geocode_delivery_pincode!(@delivery_address.postal_code)
     end
 
-    if @use_business_address
-      location = @buyer.dealer_location
-      if location&.latitude.present?
-        return {
-          latitude: location.latitude,
-          longitude: location.longitude
-        }
-      end
+    location = @buyer.dealer_location
+    if location&.latitude.present? && location&.longitude.present?
+      return { latitude: location.latitude, longitude: location.longitude }
     end
 
-    coords = B2bPincodeAvailabilityService.geocode_pincode(order_pincode)
-    raise StandardError, "Unable to locate delivery pincode" if coords.blank?
+    geocode_delivery_pincode!(@pincode || @buyer.pincode)
+  end
 
-    {
-      latitude: coords[:latitude],
-      longitude: coords[:longitude]
-    }
+  def geocode_delivery_pincode!(pincode)
+    coords = B2bPincodeAvailabilityService.geocode_pincode(pincode)
+    raise StandardError, "Unable to locate the delivery address. Please check the address and try again." if coords.blank?
+
+    { latitude: coords[:latitude], longitude: coords[:longitude] }
   end
 
   def get_buyer_coordinates
@@ -136,10 +131,6 @@ class B2bDirectOrderService
       coords = GoogleMapsService.instance.geocode(address)
       { latitude: coords[:latitude], longitude: coords[:longitude] }
     end
-  end
-
-  def order_pincode
-    @pincode
   end
 
   def calculate_pricing(variant, unit_price_override: nil)
@@ -168,10 +159,10 @@ class B2bDirectOrderService
     return nil if price == sell
 
     unless base.positive? && base < sell
-      raise StandardError, "Price negotiation is not available for this product. Please buy at the listed price."
+      raise StandardError, "Price negotiation is not available for this product. Please buy at the MRP."
     end
     raise StandardError, "Your price cannot be lower than ₹#{format('%.2f', base)}." if price < base
-    raise StandardError, "Your price cannot be higher than the listed price of ₹#{format('%.2f', sell)}." if price > sell
+    raise StandardError, "Your price cannot be higher than the MRP of ₹#{format('%.2f', sell)}." if price > sell
 
     { price: price, base: base, sell: sell }
   end

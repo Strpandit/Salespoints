@@ -4,7 +4,7 @@ module Reports
       def generate
         range = date_range
 
-        headers = ["Product Name", "SKU", "Category", "Brand", "Units Sold", "Gross GMV Revenue (₹)", "Selling Price (₹)", "Dealer Price (₹)"]
+        headers = ["Product Name", "SKU", "Category", "Brand", "Units Sold", "Gross GMV Revenue (₹)", "B2C Base Price (₹)", "B2B Base Price (₹)"]
         p_map = {}
 
         Order.where(created_at: range).where.not(status: "cancelled").includes(order_items: { product_variant: { product: [:category, :brand] } }).find_each do |o|

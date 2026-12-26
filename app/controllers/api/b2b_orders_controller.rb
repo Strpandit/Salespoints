@@ -1,6 +1,8 @@
 module Api
   class B2bOrdersController < ApplicationController
     before_action :require_dealer!, except: [:payment]
+    include IdempotentRequest
+    around_action :ensure_idempotent, only: :place_direct
     skip_before_action :authenticate_request!, only: [:payment]
 
     def index
@@ -68,13 +70,14 @@ module Api
 
       return render json: { error: "Product is required" }, status: :unprocessable_entity if params[:product_id].blank?
       return render json: { error: "Variant is required" }, status: :unprocessable_entity if params[:product_variant_id].blank?
-      return render json: { error: "Pincode is required" }, status: :unprocessable_entity if params[:pincode].blank?
 
-      use_business_address = params[:use_business_address].to_s == "true"
+      # Delivery goes to the business address unless the buyer picked another one. No pincode check for B2B:
+      # the broadcast is limited by distance (service radius), not by pincode.
+      use_business_address = params[:use_business_address].to_s == "true" || params[:delivery_address].blank?
       delivery_address = nil
 
-      if !use_business_address && params[:delivery_address].present?
-        delivery_address = Address.new(
+      unless use_business_address
+        picked = Address.new(
           address_line1: params[:delivery_address][:address_line1],
           address_line2: params[:delivery_address][:address_line2],
           city: params[:delivery_address][:city],
@@ -88,7 +91,11 @@ module Api
           dealer_id: current_dealer.id
         )
         
-        delivery_address.save!
+        saved = Address.for_dealer(current_dealer.id)
+                       .where(address_line1: picked.address_line1, city: picked.city, postal_code: picked.postal_code)
+                       .find { |a| a.name.to_s == picked.name.to_s && a.phone.to_s == picked.phone.to_s }
+        picked.save! unless saved
+        delivery_address = saved || picked
       end
 
       payment_method = nil
@@ -165,11 +172,17 @@ module Api
       return render_ambiguous_order if order == :ambiguous
       return render json: { error: "Request not found or already processed" }, status: :not_found unless order
 
-      reason, reason_error = RejectReasonValidator.validate(params[:reason].presence || params[:reject_reason].presence)
-      return render json: { error: reason_error }, status: :unprocessable_entity if reason_error
+      # "Ignore" on the ringing order alert rejects for this dealer only and asks for no reason.
+      # A reject from the Orders screen still needs one.
+      ignored = ActiveModel::Type::Boolean.new.cast(params[:ignored]) == true
+      reason = nil
+      unless ignored
+        reason, reason_error = RejectReasonValidator.validate(params[:reason].presence || params[:reject_reason].presence)
+        return render json: { error: reason_error }, status: :unprocessable_entity if reason_error
+      end
 
       if offer_mart_order?(order)
-        OfferMartSellerResponseService.new(order: order, dealer: current_dealer, reason: reason).reject!
+        OfferMartSellerResponseService.new(order: order, dealer: current_dealer, reason: reason, ignored: ignored).reject!
         return render json: { message: "Order rejected and cancelled." }, status: :ok
       end
 

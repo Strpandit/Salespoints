@@ -2,6 +2,7 @@ class Product < ApplicationRecord
   include AttachableMediaValidations
   include PrimaryMediaAttachable
   include PositivePriceValidation
+  include MrpAboveBasePriceValidation
 
   validates_positive_price :price, :selling_price, :dealer_price, :dealer_selling_price
 

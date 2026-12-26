@@ -30,10 +30,10 @@ class B2bOrderQuoteService
 
   def validate_order!
     raise StandardError, "Request not found." unless @order.buyer_dealer_id == @buyer.id
-    raise StandardError, "This request was placed at the listed price, so there is no offer to increase." unless @order.quote_active?
+    raise StandardError, "This request was placed at the MRP, so there is no offer to increase." unless @order.quote_active?
     raise StandardError, "This request has expired. Please place a new request." if @order.expired?
     raise StandardError, "This request is no longer open, so the price can't be changed." unless @order.pending_request?
-    raise StandardError, "You are already offering the full listed price." unless @order.quote_can_increase?
+    raise StandardError, "You are already offering the full MRP." unless @order.quote_can_increase?
   end
 
   def validate_price!(price)
@@ -41,7 +41,7 @@ class B2bOrderQuoteService
     current = @order.quoted_unit_price
     sell = @order.quote_sell_price
     raise StandardError, "Please enter a price higher than your current offer of ₹#{money(current)}." if price <= current
-    raise StandardError, "Your price cannot be higher than the listed price of ₹#{money(sell)}." if price > sell
+    raise StandardError, "Your price cannot be higher than the MRP of ₹#{money(sell)}." if price > sell
     raise StandardError, "Your price cannot be lower than ₹#{money(@order.quote_base_price)}." if price < @order.quote_base_price
   end
 
